@@ -51,7 +51,7 @@ Add a `## Plan` section to a Daily Note:
 
 **All schedule times are UTC.** The date picker uses your local date initially and remembers your last selection.
 
-Open **Schedule Runner**, select the date, and start a block. The runner records starts and switches under `## Actual` in that Daily Note.
+Open **Schedule Runner**, select the date, and start a planned block or enter a description under **Unplanned block**. Then choose the tasks to work on during the block. The runner records starts and switches under `## Actual` in that Daily Note.
 
 - **Switch block** changes the current activity. Pause any running task timer first.
 - **Start new block** records unplanned work.
@@ -61,13 +61,17 @@ Open **Schedule Runner**, select the date, and start a block. The runner records
 
 Indent blocks to nest them. `+25m` starts a timer when you start the block. A range such as `1100-1200` describes an overlapping context. Use `HHMM —` for an explicit main-block boundary. Blocks never start, switch, or end automatically.
 
-To run tasks inside a block, link to a checkbox's Obsidian block ID:
+When you enter a block, **Choose tasks for this block** opens. Tasks linked in the plan are suggested and selected initially. Search by task text or note name to add incomplete tasks from anywhere in the vault, remove any suggestions you don't want, then click **Use selected tasks**. You can also leave the selection empty to track the block without a routine.
+
+To suggest a task in advance, link to a checkbox's Obsidian block ID:
 
 ```md
 - 0900 w [[Tasks#^morning-routine]]
 ```
 
-The block shows task selection and **Start routine**, with the same controls as Routine Runner. The runner adds missing schedule block IDs automatically; keep existing IDs when editing your plan.
+Selected tasks appear with **Start routine** and the same task selection and execution controls as Routine Runner. Tasks from different notes have separate routine controls. **Choose tasks** lets you revise the selection; pause running routines first. Changing the tasks resets that block's routine selection.
+
+Selections are saved as links on the current `## Actual` entry, leaving the plan's suggestions unchanged. Tasks without block IDs receive IDs when selected. The runner also adds missing schedule block IDs automatically; keep existing IDs when editing your plan.
 
 To replan, add a `###` heading inside `## Plan` and write the replacement plan beneath it. Only the last revision is offered for starting; earlier plans and Actual records remain.
 

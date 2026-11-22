@@ -32,6 +32,8 @@ try {
 
   const root = dv.container;
   let blockSelectorOpen = false;
+  let taskPickerKey = null;
+  const closedTaskPickers = new Set();
   root.empty(); root.addClass("sb-root");
   const style = document.createElement("style");
   style.textContent = `.sb-root{display:grid;gap:.7em}.sb-card{border:1px solid var(--background-modifier-border);border-radius:8px;padding:.8em}.sb-active{border-color:var(--interactive-accent)}.sb-row{display:flex;gap:.5em;align-items:center;flex-wrap:wrap}.sb-row button{padding:5px 10px}.sb-task-badge{font-size:.7em;font-weight:700;letter-spacing:.06em;padding:.15em .45em;border:1px solid var(--interactive-accent);border-radius:999px;color:var(--interactive-accent)}.sb-muted{color:var(--text-muted)}.sb-error{color:var(--color-red)}.sb-progress{height:6px;background:var(--background-modifier-border);border-radius:3px;overflow:hidden}.sb-progress i{display:block;height:100%;background:var(--interactive-accent)}.sb-indent{margin-left:calc(var(--depth)*1em)}.rr-embedded{margin-top:.65em}`;
@@ -166,11 +168,19 @@ try {
   const addEmbeddedRoutine = async (card, evidences, sessionKey, taskBlockStarted) => {
     evidences = evidences.filter(evidence => evidence?.isTask && evidence.lineIndex >= 0);
     if (!evidences.length) return;
-    const evidence = evidences[0];
-    if (evidences.some(item => item.target.path !== evidence.target.path)) {
-      card.createDiv({ cls: "sb-error", text: "Linked tasks in one time block must be in the same note." });
+    const groups = new Map();
+    for (const item of evidences) {
+      if (!groups.has(item.target.path)) groups.set(item.target.path, []);
+      groups.get(item.target.path).push(item);
+    }
+    if (groups.size > 1) {
+      for (const [path, items] of groups) {
+        card.createEl("h4", { text: path });
+        await addEmbeddedRoutine(card, items, `${sessionKey}::${path}`, taskBlockStarted);
+      }
       return;
     }
+    const evidence = evidences[0];
     await ensureEmbeddedState();
     const canonicalKey = `${evidence.target.path}#^${evidences.map(item => item.blockId).join("+")}`;
     const rootLines = evidences.map(item => item.lineIndex);
@@ -266,6 +276,159 @@ try {
     });
     embeddedCoordinator.disposers.push(view.dispose);
   };
+  // This picker edits only the chosen Actual occurrence. Plan links remain suggestions.
+  const addTaskPicker = async (card, entry, planned, routineKey, running) => {
+    const current = (await taskEvidences(entry.body)).filter(item => item.isTask);
+    const row = card.createDiv({ cls: "sb-row" });
+    const panel = card.createDiv({ cls: "sb-task-picker" });
+    panel.hidden = taskPickerKey !== entry.id && (current.length > 0 || closedTaskPickers.has(entry.id));
+    let loaded = false;
+    const open = async () => {
+      panel.hidden = false; taskPickerKey = entry.id;
+      closedTaskPickers.delete(entry.id);
+      if (loaded) return;
+      loaded = true;
+      panel.createEl("h4", { text: "Choose tasks for this block" });
+      const selected = new Map();
+      const checks = new Map();
+      const keyFor = item => `${item.target.path}#${item.blockId || `line:${item.lineIndex}`}`;
+      current.forEach(item => selected.set(keyFor(item), item));
+      const suggestions = (await taskEvidences(planned?.body || "")).filter(item => item.isTask);
+      const chosen = panel.createDiv();
+      const redrawChosen = () => {
+        for (const [check, key] of checks) check.checked = selected.has(key);
+        chosen.empty();
+        for (const [key, item] of selected) {
+          const line = chosen.createDiv({ cls: "sb-row" });
+          line.createSpan({ text: `${item.displayText} · ${item.target.path}` });
+          line.appendChild(button("Remove", () => { selected.delete(key); redrawChosen(); }));
+        }
+        if (!selected.size) chosen.createDiv({ cls: "sb-muted", text: "No tasks selected. You can use this block without a routine." });
+      };
+      const addChoice = (host, item) => {
+        const line = host.createDiv({ cls: "sb-row" });
+        const check = line.createEl("input", { type: "checkbox" });
+        checks.set(check, keyFor(item));
+        check.checked = selected.has(keyFor(item));
+        check.setAttribute("aria-label", `Select ${item.displayText} from ${item.target.path}`);
+        check.onchange = () => {
+          if (check.checked) selected.set(keyFor(item), item);
+          else selected.delete(keyFor(item));
+          redrawChosen();
+        };
+        line.createSpan({ text: `${item.displayText} · ${item.target.path}` });
+      };
+      if (suggestions.length) {
+        panel.createEl("h5", { text: "Suggested from the plan" });
+        const suggested = panel.createDiv();
+        suggestions.forEach(item => addChoice(suggested, item));
+      }
+      panel.createEl("h5", { text: "Selected tasks" });
+      panel.createDiv({ cls: "sb-muted", text: "Changing tasks starts a new routine selection. Pause any running routine first." });
+      panel.appendChild(chosen); redrawChosen();
+      const search = panel.createEl("input", { type: "search", placeholder: "Search tasks or notes…" });
+      search.setAttribute("aria-label", "Search tasks or notes");
+      const results = panel.createDiv({ cls: "sb-task-results" });
+      results.style.maxHeight = "300px"; results.style.overflowY = "auto";
+      let indexPromise, generation = 0;
+      const buildIndex = async () => {
+        const items = [];
+        for (const target of app.vault.getMarkdownFiles()) {
+          const content = await (app.vault.cachedRead ? app.vault.cachedRead(target) : app.vault.read(target));
+          const lines = content.split(/\r?\n/);
+          lines.forEach((line, lineIndex) => {
+            if (!/^\s*[-*+]\s+\[ \]/.test(line)) return;
+            items.push({ target, line, lineIndex, blockId: line.match(/\^([\p{L}\p{N}_-]+)\s*$/u)?.[1],
+              displayText: RR.taskDisplay(line), isTask: true });
+          });
+        }
+        return items;
+      };
+      search.oninput = async () => {
+        const request = ++generation, query = search.value.trim().toLocaleLowerCase();
+        results.empty();
+        if (!query) return;
+        results.createDiv({ cls: "sb-muted", text: "Searching…" });
+        try {
+          indexPromise ??= buildIndex();
+          const items = await indexPromise;
+          if (request !== generation) return;
+          results.empty();
+          const words = query.split(/\s+/);
+          const matches = items.filter(item => words.every(word => `${item.displayText} ${item.target.path}`.toLocaleLowerCase().includes(word)));
+          matches.slice(0, 50).forEach(item => addChoice(results, item));
+          results.createDiv({ cls: "sb-muted", text: matches.length > 50 ? `${matches.length} matches. Refine your search to see more.` : `${matches.length} matching tasks` });
+        } catch (error) { results.empty(); results.createDiv({ cls: "sb-error", text: error.message }); indexPromise = null; }
+      };
+      const controls = panel.createDiv({ cls: "sb-row" });
+      const pickerPath = dailyPath;
+      controls.appendChild(button("Use selected tasks", () => enqueueEmbedded(async () => {
+        try {
+          if (dailyPath !== pickerPath) throw new Error("The selected daily note changed");
+          if (Object.entries(embeddedRuns.states).some(([key, value]) => (key === routineKey || key.startsWith(`${routineKey}::`)) && RRE.runningSession(value)))
+            throw new Error("Pause the routine timer before changing tasks.");
+          let before = await app.vault.read(file);
+          const active = SB.actualState(before);
+          if (![...active.mainChain, ...active.contexts].some(item => item.id === entry.id)) throw new Error("This block is no longer active.");
+          const links = [];
+          // Recheck every source before writing; unlinked tasks get stable block IDs.
+          const sources = new Map();
+          for (const item of selected.values()) {
+            const path = item.target.path;
+            if (!sources.has(path)) sources.set(path, { target: item.target, before: await app.vault.read(item.target) });
+            const source = sources.get(path);
+            source.lines ??= source.before.split(/\r?\n/);
+            const index = item.blockId ? source.lines.findIndex(line => line.trimEnd().endsWith(`^${item.blockId}`)) : item.lineIndex;
+            if (index < 0 || !RRE.model(source.lines.join("\n"), index) || (!item.blockId && source.lines[index] !== item.line))
+              throw new Error("A selected task changed. Remove it and search again.");
+            const id = item.blockId || SB.randomBlockId("task", source.lines.join("\n"));
+            if (!item.blockId) source.lines[index] += ` ^${id}`;
+            links.push(`[[${path}#^${id}]]`);
+          }
+          for (const source of sources.values()) {
+            const after = source.lines.join("\n");
+            if (after !== source.before) await app.vault.modify(source.target, after);
+          }
+          before = await app.vault.read(file);
+          const fresh = SB.actualState(before).section.entries.find(item => item.id === entry.id);
+          if (!fresh) throw new Error("This block no longer exists.");
+          // Keep plain block links and the description; replace checkbox links only.
+          const evidence = await taskEvidences(fresh.body);
+          let i = 0;
+          let body = fresh.body.replace(/\[\[[^\]]+\]\]/gu, link => {
+            if (!SB.taskLinks(link).length) return link;
+            const remove = evidence[i++]?.isTask;
+            return remove ? "" : link;
+          }).trim().replace(/ {2,}/g, " ");
+          body = [body, ...links].filter(Boolean).join(" ") || '"Block"';
+          const lines = before.split(/\r?\n/);
+          // Locate the body from the ID suffix so a description such as "0900"
+          // cannot accidentally replace the block's start time.
+          const original = lines[fresh.line];
+          const bodyEnd = original.lastIndexOf(`^${fresh.id}`);
+          const bodyStart = original.lastIndexOf(fresh.body, bodyEnd - 1);
+          lines[fresh.line] = original.slice(0, bodyStart) + body + original.slice(bodyStart + fresh.body.length);
+          const previousKeys = evidence.filter(item => item.isTask).map(keyFor).sort();
+          const nextKeys = links.map(link => {
+            const item = SB.taskLink(link);
+            return `${item.path}#${item.blockId}`;
+          }).sort();
+          if (JSON.stringify(previousKeys) !== JSON.stringify(nextKeys)) {
+            for (const key of Object.keys(embeddedRuns.states)) {
+              if (key === routineKey || key.startsWith(`${routineKey}::`)) delete embeddedRuns.states[key];
+            }
+          }
+          taskPickerKey = null;
+          closedTaskPickers.add(entry.id);
+          saveEmbeddedState();
+          await write(before, lines.join("\n"));
+        } catch (error) { indexPromise = null; new Notice(error.message); }
+      })));
+      controls.appendChild(button("Cancel", () => { taskPickerKey = null; closedTaskPickers.add(entry.id); panel.hidden = true; }));
+    };
+    row.appendChild(button("Choose tasks", open, running));
+    if (!panel.hidden && !running) await open();
+  };
   const completeTask = async (_dailyText, evidence) => {
     if (!evidence.blockId || evidence.lineIndex < 0 || !/- \[ \]/.test(evidence.line)) return new Notice("Linked canonical task is not an incomplete checkbox");
     try {
@@ -289,6 +452,7 @@ try {
       clearTimeout(embeddedCoordinator.saveTimer);
       selectedDate = value;
       blockSelectorOpen = false;
+      taskPickerKey = null;
       await writeEmbeddedState(embeddedStateSnapshot());
       await enqueueEmbedded(async () => { selectDailyNote(); await render(); });
     };
@@ -342,6 +506,8 @@ try {
         if (fresh.role === "context" && SB.actualState(current).contexts.some(e => actualPlanSlug(e) === planSlug(fresh))) throw new Error("This context is already active");
         const next = fresh.role === "main" ? SB.switchBlock(current, fresh) : SB.startBlock(current, fresh);
         blockSelectorOpen = false;
+        const started = SB.actualState(next);
+        taskPickerKey = (fresh.role === "main" ? started.mainLeaf : started.contexts.find(e => actualPlanSlug(e) === planSlug(fresh)))?.id;
         await write(current, next);
       } catch (error) { new Notice(error.message); }
     });
@@ -363,11 +529,12 @@ try {
         const planned = plannedFor(e);
         const routineKey = planned?.id || e.id;
         attachedRoutineKeys.add(routineKey);
-        const routineRunning = RRE.runningSession(embeddedRuns.states[routineKey]);
+        Object.keys(embeddedRuns.states).filter(key => key.startsWith(`${routineKey}::`)).forEach(key => attachedRoutineKeys.add(key));
+        const routineRunning = runningForRoutineKey(routineKey);
         if (e.role === "main") row.appendChild(button("Switch block", openSwitch, routineRunning));
         else row.appendChild(button("End", () => enqueueEmbedded(async () => {
           try {
-            if (RRE.runningSession(embeddedRuns.states[routineKey])) throw new Error("Pause the routine timer first.");
+            if (runningForRoutineKey(routineKey)) throw new Error("Pause the routine timer first.");
             const current = await app.vault.read(file), fresh = SB.actualState(current).contexts.find(a => a.id === e.id);
             if (!fresh) throw new Error("This context is no longer active.");
             await write(current, SB.endBlock(current, fresh));
@@ -376,6 +543,7 @@ try {
         if (routineRunning) card.createDiv({ cls: "sb-muted", text: "Pause the routine timer before switching or ending this scheduled block." });
         const progress = planned && SB.progressFor(planned, e, new Date());
         if (progress) { const bar = card.createDiv({ cls: "sb-progress" }); const fill = bar.createEl("i"); fill.style.width = `${progress.percent}%`; if (progress.overrun) card.createDiv({ text: `Overrun ${progress.overrun}m`, cls: "sb-error" }); }
+        await addTaskPicker(card, e, planned, routineKey, routineRunning);
         await addEmbeddedRoutine(card, evidences, routineKey, true);
       }
     }
@@ -445,7 +613,6 @@ try {
       row.appendChild(button(e.role === "main" && state.mainChain.length ? "Switch here" : missed ? "Start late" : "Start", () => activate(e), blocked || activeLeafOrContext));
       const scheduledProgress = e.role === "context" && e.end ? SB.progressFor(e, null, new Date()) : null;
       if (scheduledProgress) { const bar = card.createDiv({ cls: "sb-progress" }); const fill = bar.createEl("i"); fill.style.width = `${scheduledProgress.percent}%`; }
-      if (!active) await addEmbeddedRoutine(card, evidences, e.id, false);
     };
     for (const e of selectable.filter(e => !isPast(e))) await renderChoice(e);
     const pastChoices = selectable.filter(isPast);
@@ -473,14 +640,15 @@ try {
         if (!body) throw new Error("Enter a block description first.");
         if (/[\r\n]/.test(body)) throw new Error("Use a single-line block description.");
         const current = await app.vault.read(file);
-        if (!context && SB.actualState(current).mainChain.some(e => RRE.runningSession(embeddedRuns.states[routineKeyFor(e)])))
+        if (!context && SB.actualState(current).mainChain.some(e => runningForRoutineKey(routineKeyFor(e))))
           throw new Error("Pause the routine timer before switching this scheduled block.");
         const id = SB.randomBlockId("a", current);
         blockSelectorOpen = false;
+        taskPickerKey = id;
         await write(current, SB.appendActual(current, `- ${SB.hhmm(new Date())}${context ? "-" : ""} ${body} ^${id}`));
       } catch (error) { new Notice(error.message); }
     });
-    tools.appendChild(button("Start new block", () => startUnplanned(false), state.mainChain.some(e => RRE.runningSession(embeddedRuns.states[routineKeyFor(e)]))));
+    tools.appendChild(button("Start new block", () => startUnplanned(false), state.mainChain.some(e => runningForRoutineKey(routineKeyFor(e)))));
     tools.appendChild(button("Start new context", () => startUnplanned(true)));
   }
   await writeEmbeddedState(embeddedStateSnapshot());

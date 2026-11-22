@@ -22,10 +22,13 @@ const find = (node, predicate) => predicate(node) ? node : node.children.map(x =
 const byLabel = (node, label) => find(node, x => x.textContent === label);
 const notePath = '2026-09-29.md';
 const initial = '## Plan\n- 0900 Work ^p-work\n- 1000 Break ^p-break\n- 1100 Later ^p-later\n\n## Actual\n- 0900 Work ^a-work-1\n- 1000 Break ^a-break-1\n';
-async function setup(running = false, note = initial) {
+async function setup(running = false, note = initial, extraFiles = [], sessions = null) {
   const files = new Map([[notePath, note], ['Runner/cache/schedule-runner-state.yaml', JSON.stringify({ 'schedule-runner-state-version': 2, sessions: { 'p-break': { running } } })]]);
+  for (const [path, text] of extraFiles) files.set(path, text);
+  if (sessions) files.set('Runner/cache/schedule-runner-state.yaml', JSON.stringify({ 'schedule-runner-state-version': 2, sessions }));
   const root = new Element('root'), body = new Element('body'), notices = [], routineOptions = [];
-  const app = { metadataCache: { getFileCache: () => ({}) }, internalPlugins: { plugins: {} }, vault: {
+  const app = { metadataCache: { getFileCache: () => ({}), getFirstLinkpathDest: path => files.has(path) ? { path } : null }, internalPlugins: { plugins: {} }, vault: {
+    getMarkdownFiles: () => [...files.keys()].filter(path => path.endsWith('.md')).map(path => ({ path })),
     getAbstractFileByPath: path => files.has(path) ? { path } : null,
     read: async file => files.get(file.path), modify: async (file, text) => files.set(file.path, text),
     create: async (path, text) => { files.set(path, text); return { path }; }, adapter: { read: async () => '' },
@@ -35,7 +38,7 @@ async function setup(running = false, note = initial) {
       moment: Object.assign((value = '2026-09-29') => ({ format: () => value, isValid: () => true }),
         { utc: (value = '2026-09-29') => ({ format: () => value, isValid: () => true }) }),
       Notice: class { constructor(message) { notices.push(message); } }, config: { registry: { version: 1, projects: {} } } },
-    ScheduleRunner: S, RoutineRunnerEmbed: { ...E, model: E.model, createRunState: E.createRunState, renderPurgeCacheButton() {}, renderSession(_host, options) { routineOptions.push(options); return { dispose() {} }; }, installStyles() {}, serializeSession: x => x, deserializeSession: x => x, runningSession: x => !!x?.running },
+    ScheduleRunner: S, RoutineRunner: require('../routine-runner.js'), RoutineRunnerEmbed: { ...E, model: E.model, createRunState: E.createRunState, renderPurgeCacheButton() {}, renderSession(_host, options) { routineOptions.push(options); return { dispose() {} }; }, installStyles() {}, serializeSession: x => x, deserializeSession: x => x, runningSession: x => !!x?.running },
     document: { body, createElement: tag => new Element(tag) }, window: {}, setTimeout, clearTimeout,
   });
   return { root, body, files, notices, routineOptions };
@@ -47,7 +50,7 @@ async function setup(running = false, note = initial) {
   assert.equal(sharedLabel, 'Morning');
   assert(find(linked.root, x => x.tag === 'strong' && x.text === `p ${sharedLabel}`), 'Schedule card must use the shared task tree label');
   assert(linked.routineOptions.some(options => options.canStart === true), 'Tasks in a started time block can be started');
-  assert(linked.routineOptions.some(options => options.canStart === false), 'Tasks in an unstarted time block cannot be started');
+  assert(!linked.routineOptions.some(options => options.canStart === false), 'Routine selection happens after entering a time block');
   const { root, body, files } = await setup();
   assert(!byLabel(root, 'Pause'));
   assert(!byLabel(root, 'End'));
@@ -96,5 +99,72 @@ async function setup(running = false, note = initial) {
   const idle = await setup(false, initial.split('## Actual')[0]);
   assert(byLabel(idle.root, 'Select time block'), 'Idle runner retains its selector entry point');
   assert(!byLabel(idle.root, 'Switch block'));
+
+  // A planned block offers its linked tasks, and search can replace them without editing Plan.
+  const plannedNote = '- [ ] Suggested ^suggested\n## Plan\n- 0900 Focus [[#^suggested]] ^p-focus\n';
+  const picked = await setup(false, plannedNote, [['Tasks.md', '- [ ] Write report\n- [x] Finished report ^finished\n'], ['Other.md', '- [ ] Review report ^review']]);
+  await byLabel(picked.root, 'Start late').onclick();
+  let panel = find(picked.root, x => x.cls === 'sb-task-picker');
+  assert.equal(panel.hidden, false, 'Entering a block opens its task picker');
+  assert(find(panel, x => x.text === 'Suggested from the plan'));
+  assert(find(panel, x => x.type === 'checkbox').checked, 'Planned tasks are suggested and selected');
+  await byLabel(panel, 'Remove').onclick();
+  assert.equal(find(panel, x => x.type === 'checkbox').checked, false, 'Removing a task updates its suggestion checkbox');
+  let search = find(panel, x => x.type === 'search');
+  search.value = 'report'; await search.oninput();
+  let results = find(panel, x => x.cls === 'sb-task-results');
+  assert(find(results, x => x.text === '2 matching tasks'), 'Search excludes completed tasks');
+  const check = find(results, x => x.type === 'checkbox');
+  check.checked = true; check.onchange();
+  search.value = 'Other review'; await search.oninput();
+  results = find(panel, x => x.cls === 'sb-task-results');
+  const otherCheck = find(results, x => x.type === 'checkbox');
+  otherCheck.checked = true; otherCheck.onchange();
+  await byLabel(panel, 'Use selected tasks').onclick();
+  assert.deepEqual(picked.notices, []);
+  const pickedText = picked.files.get(notePath);
+  assert.equal(pickedText.split('## Actual')[0].trim(), plannedNote.trim(), 'Task selection preserves Plan');
+  const actual = S.actualState(pickedText).mainLeaf;
+  assert(!actual.body.includes('#^suggested'));
+  const links = S.taskLinks(actual.body);
+  assert.equal(links.length, 2);
+  assert.equal(links[0].path, 'Tasks.md');
+  assert(picked.files.get('Tasks.md').includes(`^${links[0].blockId}`), 'Tasks without IDs receive a stable source ID');
+  assert(picked.routineOptions.some(options => options.sourcePath === 'Tasks.md' && options.canStart));
+  assert(picked.routineOptions.some(options => options.sourcePath === 'Other.md' && options.canStart));
+  const reloaded = await setup(false, pickedText, [...picked.files].filter(([path]) => path !== notePath));
+  assert(reloaded.routineOptions.some(options => options.sourcePath === 'Tasks.md'), 'Selections survive adapter reloads');
+
+  // Timers in any selected note block switching and changes to the chosen tasks.
+  const guardedNotes = await setup(false, pickedText, [...picked.files].filter(([path]) => path !== notePath), { 'p-focus::Tasks.md': { running: true } });
+  assert.equal(byLabel(guardedNotes.root, 'Switch block').disabled, true);
+  assert.equal(byLabel(guardedNotes.root, 'Choose tasks').disabled, true);
+  assert.equal(byLabel(guardedNotes.root, 'Start new block').disabled, true);
+  assert(!byLabel(guardedNotes.root, 'Pause routine'), 'A grouped routine belongs to its active card');
+
+  // Unplanned work uses the same picker, and detects stale source lines.
+  const stale = await setup(false, initial, [['Tasks.md', '- [ ] Draft proposal']]);
+  find(stale.root, x => x.placeholder === 'Block description').value = 'Writing';
+  await byLabel(stale.root, 'Start new block').onclick();
+  panel = find(stale.root, x => x.cls === 'sb-task-picker');
+  assert.equal(panel.hidden, false);
+  search = find(panel, x => x.type === 'search');
+  search.value = 'proposal'; await search.oninput();
+  const staleCheck = find(panel, x => x.type === 'checkbox');
+  staleCheck.checked = true; staleCheck.onchange();
+  stale.files.set('Tasks.md', '- [ ] Different task');
+  const beforeStale = stale.files.get(notePath);
+  await byLabel(panel, 'Use selected tasks').onclick();
+  assert(stale.notices.includes('A selected task changed. Remove it and search again.'));
+  assert.equal(stale.files.get(notePath), beforeStale);
+  assert.equal(stale.files.get('Tasks.md'), '- [ ] Different task');
+
+  const empty = await setup(false, '- [ ] Only task ^only\n## Plan\n- 0900 [[#^only]] ^p-only\n## Actual\n- 0900 [[#^only]] ^a-only-1\n');
+  await byLabel(empty.root, 'Choose tasks').onclick();
+  panel = find(empty.root, x => x.cls === 'sb-task-picker');
+  await byLabel(panel, 'Remove').onclick();
+  await byLabel(panel, 'Use selected tasks').onclick();
+  assert(S.actualState(empty.files.get(notePath)).mainLeaf, 'Removing the only task keeps the time block active');
+  assert.equal(find(empty.root, x => x.cls === 'sb-task-picker').hidden, true, 'An empty selection can be confirmed');
   console.log('schedule-runner switch UI: all tests passed');
 })().catch(error => { console.error(error); process.exitCode = 1; });
