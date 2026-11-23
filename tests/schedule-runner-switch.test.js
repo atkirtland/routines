@@ -138,9 +138,51 @@ async function setup(running = false, note = initial, extraFiles = [], sessions 
   // Timers in any selected note block switching and changes to the chosen tasks.
   const guardedNotes = await setup(false, pickedText, [...picked.files].filter(([path]) => path !== notePath), { 'p-focus::Tasks.md': { running: true } });
   assert.equal(byLabel(guardedNotes.root, 'Switch block').disabled, true);
-  assert.equal(byLabel(guardedNotes.root, 'Choose tasks').disabled, true);
+  assert.equal(byLabel(guardedNotes.root, 'Choose tasks').disabled, false, 'Tasks can be added while a routine runs');
   assert.equal(byLabel(guardedNotes.root, 'Start new block').disabled, true);
   assert(!byLabel(guardedNotes.root, 'Pause routine'), 'A grouped routine belongs to its active card');
+
+  // Extending a live queue preserves clocks, counts, focus, and completion history.
+  const liveContent = '- [ ] Current ^current\n- [ ] Next ^next\n';
+  const liveRoot = E.model(liveContent, 0).root;
+  liveRoot._runKey = 'Current';
+  const startedAt = Date.now() - 20000;
+  const liveState = { ...E.createRunState(), running: true, screen: 'run', focusKey: 'Current', activeLeafKey: 'Current',
+    sessions: { Current: { startedAt, elapsedBeforeStartMs: 4500, count: 7 } },
+    runTree: [liveRoot], initialRunTree: [liveRoot], totalLeafCount: 1,
+    actionHistory: [{ key: 'Earlier', kind: 'skip', retiredKeys: ['Earlier'], affected: 1 }], retired: ['Earlier'], processedCount: 1 };
+  const liveNote = '## Plan\n- 0900 Focus ^p-focus\n## Actual\n- 0900 Focus [[Tasks.md#^current]] ^a-focus-1\n';
+  const live = await setup(false, liveNote, [['Tasks.md', liveContent], ['Other.md', '- [ ] Outside ^outside']], { 'p-focus': liveState });
+  await byLabel(live.root, 'Choose tasks').onclick();
+  let livePanel = find(live.root, x => x.cls === 'sb-task-picker');
+  assert(byLabel(livePanel, 'Remove').disabled, 'Existing tasks cannot be removed during a running timer');
+  let liveSearch = find(livePanel, x => x.type === 'search');
+  liveSearch.value = 'Next'; await liveSearch.oninput();
+  let liveCheck = find(livePanel, x => x.type === 'checkbox');
+  liveCheck.checked = true; liveCheck.onchange();
+  await byLabel(livePanel, 'Use selected tasks').onclick();
+  let latest = live.routineOptions.at(-1).state;
+  assert.equal(latest.screen, 'run');
+  assert.equal(latest.activeLeafKey, 'Linked tasks\u0000Current');
+  assert.deepEqual(latest.sessions[latest.focusKey], liveState.sessions.Current, 'The task timer and count are retained');
+  assert.equal(latest.processedCount, 1);
+  assert.equal(latest.actionHistory.length, 1);
+  assert.equal(latest.totalLeafCount, 3);
+  assert(require('../routine-runner.js').flatten(latest.runTree).some(node => node.display === 'Next'), 'Added tasks join the live queue');
+  assert.equal(E.lineForKeys(liveContent, [0, 1], latest.activeLeafKey), 0, 'The current task still resolves for completion');
+  await byLabel(live.root, 'Choose tasks').onclick();
+  livePanel = find(live.root, x => x.cls === 'sb-task-picker');
+  liveSearch = find(livePanel, x => x.type === 'search');
+  liveSearch.value = 'Outside'; await liveSearch.oninput();
+  liveCheck = find(livePanel, x => x.type === 'checkbox');
+  liveCheck.checked = true; liveCheck.onchange();
+  await byLabel(livePanel, 'Use selected tasks').onclick();
+  const liveOptions = live.routineOptions.filter(options => options.sourcePath === 'Tasks.md').at(-1);
+  assert.deepEqual(liveOptions.state.sessions[liveOptions.state.focusKey], liveState.sessions.Current, 'Adding a second note keeps the original clock');
+  assert.equal(liveOptions.state.screen, 'run');
+  assert.equal(byLabel(live.root, 'Switch block').disabled, true);
+  assert(live.routineOptions.some(options => options.sourcePath === 'Other.md'));
+  assert.deepEqual(live.notices, []);
 
   // Unplanned work uses the same picker, and detects stale source lines.
   const stale = await setup(false, initial, [['Tasks.md', '- [ ] Draft proposal']]);

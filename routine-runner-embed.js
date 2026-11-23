@@ -859,6 +859,60 @@
     return all.find(node => taskKey(node, map) === key)?.line ?? null;
   }
 
+  // Adding linked roots can introduce a synthetic parent or disambiguate names.
+  // Move saved keys to their new paths, then extend the queue without restarting clocks.
+  function appendSessionTasks(state, content, previousRootLines, rootLines) {
+    const core = requireCore();
+    const previous = multiRootModel(content, previousRootLines);
+    const next = multiRootModel(content, rootLines);
+    if (!previous || !next) throw new Error("A selected task no longer exists");
+    const oldNodes = core.flatten([previous.root]), nextNodes = core.flatten([next.root]);
+    const oldMap = new Map(oldNodes.map(node => [node.id, node]));
+    const nextMap = new Map(nextNodes.map(node => [node.id, node]));
+    const nextByLine = new Map(nextNodes.filter(node => node.line >= 0).map(node => [node.line, node]));
+    const keys = new Map(oldNodes.map(node => [taskKey(node, oldMap),
+      node.line >= 0 && nextByLine.has(node.line) ? taskKey(nextByLine.get(node.line), nextMap) : taskKey(node, oldMap)]));
+    const remap = key => keys.get(key) ?? key;
+    const result = serializeSession(state);
+    for (const field of ["focusKey", "activeLeafKey"]) result[field] = remap(result[field]);
+    for (const field of ["retired", "selected", "order", "treeOrder"]) {
+      if (Array.isArray(result[field])) result[field] = result[field].map(remap);
+    }
+    for (const field of ["sessions", "enabled"]) {
+      if (result[field]) result[field] = Object.fromEntries(Object.entries(result[field]).map(([key, value]) => [remap(key), value]));
+    }
+    if (result.timing?.unassignedByTask) result.timing.unassignedByTask = Object.fromEntries(
+      Object.entries(result.timing.unassignedByTask).map(([key, value]) => [remap(key), value]));
+    if (result.timing?.unassignedKey) result.timing.unassignedKey = remap(result.timing.unassignedKey);
+    for (const action of result.actionHistory || []) {
+      action.key = remap(action.key);
+      action.retiredKeys = (action.retiredKeys || []).map(remap);
+    }
+    const previousLines = new Set(oldNodes.map(node => node.line));
+    const addedKeys = new Set(nextNodes.filter(node => node.line >= 0 && !previousLines.has(node.line) && !node.checked)
+      .map(node => taskKey(node, nextMap)));
+    const extend = roots => {
+      const saved = new Map(core.flatten(roots).map(node => [remap(node._runKey), node]));
+      const retain = node => {
+        const key = taskKey(node, nextMap), prior = saved.get(key);
+        const children = node.children.map(retain).filter(Boolean);
+        if (!prior && !addedKeys.has(key) && !children.length) return null;
+        return { ...node, ...(prior || {}), id: node.id, parentId: node.parentId, line: node.line,
+          _runKey: key, children, selected: prior ? prior.selected : true };
+      };
+      const root = retain(next.root);
+      return root ? [root] : [];
+    };
+    if (result.runTree?.length) {
+      result.runTree = extend(result.runTree);
+      result.initialRunTree = extend(result.initialRunTree || []);
+      result.totalLeafCount = (result.processedCount || 0) + enabledLeaves(result.runTree)
+        .filter(node => !new Set(result.retired || []).has(node._runKey)).length;
+    }
+    if (result.screen === "summary" && addedKeys.size) { result.screen = "select"; result.summary = null; }
+    return result;
+  }
+
   async function configuredTaskStatuses(app) {
     const defaults = [{ symbol: " ", name: "Todo", type: "TODO" }, { symbol: "x", name: "Done", type: "DONE" }];
     const fallback = [{ symbol: "/", name: "In Progress", type: "IN_PROGRESS" }, { symbol: "-", name: "Cancelled", type: "CANCELLED" }];
@@ -1330,5 +1384,5 @@
     setRunnerMode, runnerTotals, subtreeElapsedTotal, toggleRunnerPause,
     createRunState, serializeSession, deserializeSession, sessionElapsedTotal, runningSession, enabledLeaves, openSelectionTree,
     renderSelection, renderRunCard, renderSummary, renderPurgeCacheButton, installStyles,
-    lineForKey, lineForKeys, rewindTitle, confirmRewind, renderRunner, renderSession };
+    lineForKey, lineForKeys, appendSessionTasks, rewindTitle, confirmRewind, renderRunner, renderSession };
 });

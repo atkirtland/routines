@@ -301,7 +301,7 @@ try {
         for (const [key, item] of selected) {
           const line = chosen.createDiv({ cls: "sb-row" });
           line.createSpan({ text: `${item.displayText} · ${item.target.path}` });
-          line.appendChild(button("Remove", () => { selected.delete(key); redrawChosen(); }));
+          line.appendChild(button("Remove", () => { selected.delete(key); redrawChosen(); }, running && current.some(value => keyFor(value) === key)));
         }
         if (!selected.size) chosen.createDiv({ cls: "sb-muted", text: "No tasks selected. You can use this block without a routine." });
       };
@@ -310,6 +310,7 @@ try {
         const check = line.createEl("input", { type: "checkbox" });
         checks.set(check, keyFor(item));
         check.checked = selected.has(keyFor(item));
+        check.disabled = running && current.some(value => keyFor(value) === keyFor(item));
         check.setAttribute("aria-label", `Select ${item.displayText} from ${item.target.path}`);
         check.onchange = () => {
           if (check.checked) selected.set(keyFor(item), item);
@@ -324,7 +325,7 @@ try {
         suggestions.forEach(item => addChoice(suggested, item));
       }
       panel.createEl("h5", { text: "Selected tasks" });
-      panel.createDiv({ cls: "sb-muted", text: "Changing tasks starts a new routine selection. Pause any running routine first." });
+      panel.createDiv({ cls: "sb-muted", text: "Add tasks while you work; your current task and timer continue. Pause the routine before removing existing tasks." });
       panel.appendChild(chosen); redrawChosen();
       const search = panel.createEl("input", { type: "search", placeholder: "Search tasks or notes…" });
       search.setAttribute("aria-label", "Search tasks or notes");
@@ -365,11 +366,14 @@ try {
       controls.appendChild(button("Use selected tasks", () => enqueueEmbedded(async () => {
         try {
           if (dailyPath !== pickerPath) throw new Error("The selected daily note changed");
-          if (Object.entries(embeddedRuns.states).some(([key, value]) => (key === routineKey || key.startsWith(`${routineKey}::`)) && RRE.runningSession(value)))
-            throw new Error("Pause the routine timer before changing tasks.");
           let before = await app.vault.read(file);
           const active = SB.actualState(before);
           if (![...active.mainChain, ...active.contexts].some(item => item.id === entry.id)) throw new Error("This block is no longer active.");
+          const previousEvidence = (await taskEvidences(active.section.entries.find(item => item.id === entry.id).body)).filter(item => item.isTask);
+          const additive = previousEvidence.every(item => selected.has(keyFor(item)));
+          if (!additive && Object.entries(embeddedRuns.states).some(([key, value]) =>
+            (key === routineKey || key.startsWith(`${routineKey}::`)) && RRE.runningSession(value)))
+            throw new Error("Pause the routine timer before removing existing tasks.");
           const links = [];
           // Recheck every source before writing; unlinked tasks get stable block IDs.
           const sources = new Map();
@@ -414,8 +418,33 @@ try {
             return `${item.path}#${item.blockId}`;
           }).sort();
           if (JSON.stringify(previousKeys) !== JSON.stringify(nextKeys)) {
-            for (const key of Object.keys(embeddedRuns.states)) {
-              if (key === routineKey || key.startsWith(`${routineKey}::`)) delete embeddedRuns.states[key];
+            if (additive) {
+              const grouped = new Map();
+              for (const item of links.flatMap(link => SB.taskLinks(link))) {
+                const target = item.path ? app.metadataCache.getFirstLinkpathDest(item.path, dailyPath) : file;
+                if (!target || !sources.has(target.path)) continue;
+                if (!grouped.has(target.path)) grouped.set(target.path, []);
+                grouped.get(target.path).push(item.blockId);
+              }
+              const updated = {};
+              for (const [path, ids] of grouped) {
+                const oldItems = previousEvidence.filter(item => item.target.path === path);
+                const oldKey = new Set(previousEvidence.map(item => item.target.path)).size > 1 ? `${routineKey}::${path}` : routineKey;
+                const session = embeddedRuns.states[oldKey];
+                if (!oldItems.length || !session) continue;
+                const content = sources.get(path).lines.join("\n"), sourceLines = content.split(/\r?\n/);
+                const lineFor = id => sourceLines.findIndex(line => line.trimEnd().endsWith(`^${id}`));
+                const newKey = grouped.size > 1 ? `${routineKey}::${path}` : routineKey;
+                updated[newKey] = RRE.appendSessionTasks(session, content, oldItems.map(item => lineFor(item.blockId)), ids.map(lineFor));
+              }
+              for (const key of Object.keys(embeddedRuns.states)) {
+                if (key === routineKey || key.startsWith(`${routineKey}::`)) delete embeddedRuns.states[key];
+              }
+              Object.assign(embeddedRuns.states, updated);
+            } else {
+              for (const key of Object.keys(embeddedRuns.states)) {
+                if (key === routineKey || key.startsWith(`${routineKey}::`)) delete embeddedRuns.states[key];
+              }
             }
           }
           taskPickerKey = null;
@@ -426,8 +455,8 @@ try {
       })));
       controls.appendChild(button("Cancel", () => { taskPickerKey = null; closedTaskPickers.add(entry.id); panel.hidden = true; }));
     };
-    row.appendChild(button("Choose tasks", open, running));
-    if (!panel.hidden && !running) await open();
+    row.appendChild(button("Choose tasks", open));
+    if (!panel.hidden) await open();
   };
   const completeTask = async (_dailyText, evidence) => {
     if (!evidence.blockId || evidence.lineIndex < 0 || !/- \[ \]/.test(evidence.line)) return new Notice("Linked canonical task is not an incomplete checkbox");

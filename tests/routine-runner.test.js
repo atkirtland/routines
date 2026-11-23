@@ -384,6 +384,35 @@ assert.equal(R.parseRoutineText(commented).tasks[0].comment, "Remembered a fores
     assert.equal(repeatedState.activeLeafKey, "pom1\u0000w\u001f2");
     repeatedView.dispose();
 
+    // Adding roots while running keeps the active timer through path changes,
+    // including the synthetic parent and duplicate task names.
+    const extendedContent = '- [ ] Work ^one\n- [ ] Work ^two\n- [ ] Later ^later';
+    const extendedBox = new Element();
+    let extendedView;
+    const extendedOptions = { content: extendedContent, rootLines: [0], state: { ...E.createRunState(), screen: 'select' },
+      onRefresh: () => { extendedView?.dispose(); extendedView = E.renderSession(extendedBox, extendedOptions); } };
+    extendedOptions.onRefresh();
+    elements(extendedBox).find(node => node.text === 'Start routine (1 leaf task)').events.click();
+    const liveClock = { ...extendedOptions.state.sessions.Work, count: 4, elapsedBeforeStartMs: 8000 };
+    extendedOptions.state.sessions.Work = liveClock;
+    extendedOptions.state = E.appendSessionTasks(extendedOptions.state, extendedContent, [0], [0, 1, 2]);
+    extendedOptions.rootLines = [0, 1, 2];
+    extendedOptions.onRefresh();
+    assert.equal(extendedOptions.state.activeLeafKey, 'Linked tasks\u0000Work\u001f1');
+    assert.deepEqual(extendedOptions.state.sessions[extendedOptions.state.focusKey], liveClock);
+    assert.equal(extendedOptions.state.totalLeafCount, 3);
+    assert.equal(E.lineForKeys(extendedContent, extendedOptions.rootLines, extendedOptions.state.focusKey), 0);
+    elements(extendedBox).find(node => node.text === 'Skip').events.click();
+    assert.equal(extendedOptions.state.activeLeafKey, 'Linked tasks\u0000Work\u001f2', 'New tasks are available immediately after the current task');
+    assert.equal(E.lineForKeys(extendedContent, extendedOptions.rootLines, extendedOptions.state.focusKey), 1);
+    elements(extendedBox).find(node => node.text === 'Skip').events.click();
+    assert.equal(extendedOptions.state.activeLeafKey, 'Linked tasks\u0000Later');
+    assert.equal(extendedOptions.state.actionHistory.length, 2);
+    const roundTrip = E.deserializeSession(E.serializeSession(extendedOptions.state));
+    assert.equal(roundTrip.activeLeafKey, extendedOptions.state.activeLeafKey);
+    assert.deepEqual(roundTrip.runTree, extendedOptions.state.runTree);
+    extendedView.dispose();
+
     // Run tree: tasks checked in the note and skipped tasks are greyed, and
     // only actions from this run offer Undo.
     const runContent = "- [ ] Routine ^r\n  - [x] Old [🏁 1:00] ✅ 2026-09-28\n  - [ ] First\n  - [ ] Second\n";

@@ -69,7 +69,7 @@ To suggest a task in advance, link to a checkbox's Obsidian block ID:
 - 0900 w [[Tasks#^morning-routine]]
 ```
 
-Selected tasks appear with **Start routine** and the same task selection and execution controls as Routine Runner. Tasks from different notes have separate routine controls. **Choose tasks** lets you revise the selection; pause running routines first. Changing the tasks resets that block's routine selection.
+Selected tasks appear with **Start routine** and the same task selection and execution controls as Routine Runner. Tasks from different notes have separate routine controls. Use **Choose tasks** to add tasks while working: the current task, timer, counts, and history continue, and additional tasks from the same note join the routine's queue. Pause running routines before removing existing tasks; removing tasks resets that block's routine selection.
 
 Selections are saved as links on the current `## Actual` entry, leaving the plan's suggestions unchanged. Tasks without block IDs receive IDs when selected. The runner also adds missing schedule block IDs automatically; keep existing IDs when editing your plan.
 
