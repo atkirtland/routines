@@ -115,6 +115,7 @@
     .rr-root,.rr-embedded{font-size:var(--font-text-size)}
     .rr-cache-tools{display:flex;justify-content:flex-end;margin-bottom:.5em}.rr-purge-btn{color:var(--text-muted)}.rr-purge-btn:hover{color:var(--color-red,#e5534b)}
     .rr-setup-tools{position:sticky;top:0;z-index:2;padding:.55em;margin-bottom:.6em;border:1px solid var(--background-modifier-border);border-radius:6px;background:var(--background-primary);box-shadow:0 2px 8px rgba(0,0,0,.12)}
+    .rr-note-row{display:flex;gap:.5em;align-items:stretch}.rr-note-row .rr-input{flex:1;min-width:0}.rr-note-results{max-height:200px;overflow:auto;margin-bottom:.75em}.rr-note-results .rr-pick-item{display:block;width:100%;padding:6px 10px;text-align:left;white-space:normal;overflow-wrap:anywhere}
     .rr-tools-row{display:flex;align-items:center;flex-wrap:wrap;gap:.4em}.rr-tools-row+.rr-tools-row{margin-top:.45em}.rr-tools-row .rr-input{flex:1 1 14em;width:auto;margin:0}
     .rr-input{width:100%;box-sizing:border-box;padding:6px 10px;border-radius:6px;border:1px solid var(--background-modifier-border);background:var(--background-primary);color:var(--text-normal);margin-bottom:.5em}
     .rr-tool-btn{padding:4px 8px;font-size:.82em;border-radius:5px;border:1px solid var(--background-modifier-border);background:var(--interactive-normal);color:var(--text-normal);cursor:pointer}.rr-tool-btn:hover{background:var(--interactive-hover)}.rr-reset-btn{margin-left:auto}
@@ -621,6 +622,52 @@
     return { ...node, children };
   }
 
+  // Both hosts search filenames without reading notes. Contents are loaded by
+  // onSelect only after an explicit choice; empty searches show no suggestions.
+  function renderNotePicker(container, options) {
+    const core = requireCore();
+    const row = container.createDiv({ cls: "rr-note-row" });
+    const input = row.createEl("input", { cls: "rr-input rr-note-search", attr: {
+      type: "search", placeholder: "Type a note name…", "aria-label": "Search notes" } });
+    input.value = options.file?.basename || options.file?.path || options.query || "";
+    const list = container.createDiv({ cls: "rr-pick-list rr-note-results" });
+    list.hidden = true;
+    let matches = [];
+    const select = async file => {
+      list.hidden = true;
+      input.value = file.basename || file.path.replace(/\.md$/, "").split("/").pop();
+      await options.onSelect(file);
+    };
+    const search = () => {
+      list.empty();
+      const query = input.value.trim();
+      list.hidden = !query;
+      matches = [];
+      if (!query) return;
+      matches = options.app.vault.getMarkdownFiles()
+        .filter(file => file.path !== options.excludePath)
+        .map(file => ({ file, score: core.fuzzyScore(query, file.path) }))
+        .filter(item => item.score >= 0)
+        .sort((a, b) => b.score - a.score || a.file.path.localeCompare(b.file.path));
+      for (const { file } of matches.slice(0, 25)) {
+        const item = list.createEl("button", { cls: "rr-pick-item", text: file.path, attr: { type: "button" } });
+        item.addEventListener("click", () => select(file));
+      }
+      if (!matches.length) list.createDiv({ cls: "rr-empty", text: "No matching notes." });
+      else if (matches.length > 25) list.createDiv({ cls: "rr-empty", text: "Showing the first 25 notes. Type to narrow the list." });
+    };
+    input.addEventListener("input", () => { options.onQueryChange?.(input.value); search(); });
+    input.addEventListener("focus", search);
+    input.addEventListener("keydown", event => {
+      if (event.key === "Enter") {
+        event.preventDefault(); search();
+        if (matches[0]) select(matches[0].file);
+      } else if (event.key === "Escape") { list.hidden = true; input.blur(); }
+    });
+    options.renderActions?.(row, select);
+    return { input, list, select };
+  }
+
   // The setup tree is deliberately host-agnostic. Standalone supplies the
   // selected note/section tree; Schedule Runner supplies the linked root tree.
   // Both therefore get the same hierarchy, controls, and keyboard behavior.
@@ -781,8 +828,10 @@
           [siblings[idx], siblings[target]] = [siblings[target], siblings[idx]]; redraw();
         } catch (error) { options.onEditError?.(error); }
       };
-      const up = reorder.createEl("button", { cls: "rr-reorder-btn", text: "↑" }); up.disabled = !ancestorsEnabled || locked(node) || idx === 0; up.addEventListener("click", () => move(-1));
-      const down = reorder.createEl("button", { cls: "rr-reorder-btn", text: "↓" }); down.disabled = !ancestorsEnabled || locked(node) || idx === siblings.length - 1; down.addEventListener("click", () => move(1));
+      if (options.allowReorder !== false) {
+        const up = reorder.createEl("button", { cls: "rr-reorder-btn", text: "↑" }); up.disabled = !ancestorsEnabled || locked(node) || idx === 0; up.addEventListener("click", () => move(-1));
+        const down = reorder.createEl("button", { cls: "rr-reorder-btn", text: "↓" }); down.disabled = !ancestorsEnabled || locked(node) || idx === siblings.length - 1; down.addEventListener("click", () => move(1));
+      }
       if (isCurrent && typeof row.scrollIntoView === "function") setTimeout(() => row.scrollIntoView({ block: "center", inline: "nearest" }), 0);
     });
     if (options.onAdd) {
@@ -824,7 +873,7 @@
       else if (event.key === "u") { const item = rows[current]; if (item && options.rewindTitle?.(item.node, keyOf(item.node))) { event.preventDefault(); options.onRewind(item.node, keyOf(item.node)); } return; }
       else if (event.key === "h") { const item = rows[current]; if (item?.node.children.length && !state.collapsedIds.includes(item.node.id)) state.collapsedIds.push(item.node.id); }
       else if (event.key === "l") state.collapsedIds = state.collapsedIds.filter(id => id !== rows[current]?.node.id);
-      else if (["K", "J"].includes(event.key)) { const item = rows[current], target = item ? item.idx + (event.key === "K" ? -1 : 1) : -1; if (item?.ancestorsEnabled && !locked(item.node) && target >= 0 && target < item.siblings.length) [item.siblings[item.idx], item.siblings[target]] = [item.siblings[target], item.siblings[item.idx]]; }
+      else if (["K", "J"].includes(event.key) && options.allowReorder !== false) { const item = rows[current], target = item ? item.idx + (event.key === "K" ? -1 : 1) : -1; if (item?.ancestorsEnabled && !locked(item.node) && target >= 0 && target < item.siblings.length) [item.siblings[item.idx], item.siblings[target]] = [item.siblings[target], item.siblings[item.idx]]; }
       else return;
       pendingG = false; event.preventDefault(); if (next !== current && rows[next]) state.setupCursorId = rows[next].node.id; redraw();
     });
@@ -1383,6 +1432,6 @@
     cachePath, ensureCacheFolder, crossedPlannedDuration, primeDurationSound, playDurationSound, sendDesktopNotification, notifyDurationEnd,
     setRunnerMode, runnerTotals, subtreeElapsedTotal, toggleRunnerPause,
     createRunState, serializeSession, deserializeSession, sessionElapsedTotal, runningSession, enabledLeaves, openSelectionTree,
-    renderSelection, renderRunCard, renderSummary, renderPurgeCacheButton, installStyles,
+    renderNotePicker, renderSelection, renderRunCard, renderSummary, renderPurgeCacheButton, installStyles,
     lineForKey, lineForKeys, appendSessionTasks, rewindTitle, confirmRewind, renderRunner, renderSession };
 });

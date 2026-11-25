@@ -606,100 +606,36 @@ function render() {
 }
 
 function renderNoteCombo() {
-  const row = container.createDiv({ cls: "rr-note-row" });
-  const input = row.createEl("input", {
-    cls: "rr-input",
-    attr: { type: "text", placeholder: "Type a note name…" },
-  });
-  const dailyBtn = row.createEl("button", {
-    cls: "rr-daily-btn",
-    text: "Today",
-    attr: { type: "button", title: "Use today's Daily Note" },
-  });
-  input.value = state.file ? state.file.basename : state.noteQuery;
-  const list = container.createDiv({ cls: "rr-pick-list" });
-  list.style.display = "none";
+  const picker = RRE.renderNotePicker(container, {
+    app, file: state.file, query: state.noteQuery, excludePath: CACHE_PATH,
+    onQueryChange: value => { state.noteQuery = value; },
+    onSelect: selectFile,
+    renderActions: (row, select) => {
+      const dailyBtn = row.createEl("button", { cls: "rr-daily-btn", text: "Today",
+        attr: { type: "button", title: "Use today's Daily Note" } });
+      dailyBtn.addEventListener("click", async () => {
+        const dailyNotes = app.internalPlugins?.getPluginById?.("daily-notes");
+        if (!dailyNotes?.enabled || !dailyNotes.instance) {
+          new Notice("Enable Obsidian's Daily notes core plugin to use this shortcut.", 6000);
+          return;
+        }
 
-  dailyBtn.addEventListener("click", async () => {
-    const dailyNotes = app.internalPlugins?.getPluginById?.("daily-notes");
-    if (!dailyNotes?.enabled || !dailyNotes.instance) {
-      new Notice("Enable Obsidian's Daily notes core plugin to use this shortcut.", 6000);
-      return;
-    }
+        const options = dailyNotes.instance.options ?? {};
+        const format = options.format || "YYYY-MM-DD";
+        const folder = String(options.folder || "").replace(/^\/+|\/+$/g, "");
+        const datedPath = window.moment().format(format).replace(/^\/+|\/+$/g, "");
+        const path = [folder, datedPath].filter(Boolean).join("/") + ".md";
+        const file = app.vault.getAbstractFileByPath(path);
+        if (!file || file.extension !== "md") {
+          new Notice(`Today's Daily Note was not found at ${path}.`, 6000);
+          return;
+        }
 
-    const options = dailyNotes.instance.options ?? {};
-    const format = options.format || "YYYY-MM-DD";
-    const folder = String(options.folder || "").replace(/^\/+|\/+$/g, "");
-    const datedPath = window.moment().format(format).replace(/^\/+|\/+$/g, "");
-    const path = [folder, datedPath].filter(Boolean).join("/") + ".md";
-    const file = app.vault.getAbstractFileByPath(path);
-    if (!file || file.extension !== "md") {
-      new Notice(`Today's Daily Note was not found at ${path}.`, 6000);
-      return;
-    }
-
-    list.style.display = "none";
-    await selectFile(file);
-  });
-
-  function renderList(query) {
-    list.empty();
-    const files = app.vault.getMarkdownFiles().filter((file) => file.path !== CACHE_PATH);
-    let matches;
-    if (!query || query.trim() === "") {
-      matches = files
-        .slice()
-        .sort((a, b) => a.basename.localeCompare(b.basename))
-        .slice(0, 25)
-        .map((f) => ({ file: f }));
-    } else {
-      matches = files
-        .map((f) => ({ file: f, score: fuzzyScore(query, f.basename) }))
-        .filter((m) => m.score >= 0)
-        .sort((a, b) => b.score - a.score)
-        .slice(0, 25);
-    }
-    if (matches.length === 0) {
-      list.createDiv({ cls: "rr-empty", text: "No matching notes." });
-      return;
-    }
-    matches.forEach(({ file }) => {
-      const item = list.createDiv({ cls: "rr-pick-item" });
-      item.createSpan({ text: file.basename });
-      if (file.parent && file.parent.path !== "/") {
-        item.createSpan({ cls: "rr-pick-path", text: file.parent.path });
-      }
-      item.addEventListener("mousedown", (e) => {
-        e.preventDefault();
-        list.style.display = "none";
-        selectFile(file);
+        await select(file);
       });
-    });
-  }
-
-  input.addEventListener("focus", () => {
-    list.style.display = "block";
-    renderList("");
+    },
   });
-  input.addEventListener("input", () => {
-    state.noteQuery = input.value;
-    renderList(input.value);
-  });
-  input.addEventListener("blur", () => {
-    list.style.display = "none";
-    input.value = state.file ? state.file.basename : state.noteQuery;
-  });
-  input.addEventListener("keydown", (e) => {
-    if (e.key === "Enter") {
-      const first = list.querySelector(".rr-pick-item");
-      if (first) first.dispatchEvent(new MouseEvent("mousedown"));
-    } else if (e.key === "Escape") {
-      list.style.display = "none";
-      input.blur();
-    }
-  });
-
-  if (!state.file) input.focus();
+  if (!state.file) picker.input.focus();
 }
 
 function renderSectionCombo() {

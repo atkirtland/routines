@@ -61,7 +61,7 @@ Open **Schedule Runner**, select the date, and start a planned block or enter a 
 
 Indent blocks to nest them. `+25m` starts a timer when you start the block. A range such as `1100-1200` describes an overlapping context. Use `HHMM —` for an explicit main-block boundary. Blocks never start, switch, or end automatically.
 
-When you enter a block, **Choose tasks for this block** opens. Tasks linked in the plan are suggested and selected initially. Search by task text or note name to add incomplete tasks from anywhere in the vault, remove any suggestions you don't want, then click **Use selected tasks**. You can also leave the selection empty to track the block without a routine.
+When you enter a block or context, **Choose tasks for this block** opens. Tasks linked in the plan are suggested and selected initially. Both runners share the note search and task-tree selector: choose a note, then select whole task trees or individual branches using the same search, expand/collapse, enable/disable, and keyboard controls. No notes are suggested before you type, and only the chosen note is read to find tasks. You can choose another note to add more tasks while keeping your selection. Remove any task suggestions you don't want, then click **Use selected tasks**. You can also leave the selection empty to track the block or context without a routine.
 
 To suggest a task in advance, link to a checkbox's Obsidian block ID:
 

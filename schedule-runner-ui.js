@@ -283,84 +283,116 @@ try {
     const panel = card.createDiv({ cls: "sb-task-picker" });
     panel.hidden = taskPickerKey !== entry.id && (current.length > 0 || closedTaskPickers.has(entry.id));
     let loaded = false;
-    const open = async () => {
-      panel.hidden = false; taskPickerKey = entry.id;
+    const open = async (remember = true) => {
+      panel.hidden = false;
+      if (remember) taskPickerKey = entry.id;
       closedTaskPickers.delete(entry.id);
       if (loaded) return;
       loaded = true;
       panel.createEl("h4", { text: "Choose tasks for this block" });
       const selected = new Map();
-      const checks = new Map();
       const keyFor = item => `${item.target.path}#${item.blockId || `line:${item.lineIndex}`}`;
       current.forEach(item => selected.set(keyFor(item), item));
       const suggestions = (await taskEvidences(planned?.body || "")).filter(item => item.isTask);
+      let refreshTreeSelection = () => {};
       const chosen = panel.createDiv();
       const redrawChosen = () => {
-        for (const [check, key] of checks) check.checked = selected.has(key);
         chosen.empty();
         for (const [key, item] of selected) {
           const line = chosen.createDiv({ cls: "sb-row" });
           line.createSpan({ text: `${item.displayText} · ${item.target.path}` });
-          line.appendChild(button("Remove", () => { selected.delete(key); redrawChosen(); }, running && current.some(value => keyFor(value) === key)));
+          line.appendChild(button("Remove", () => {
+            selected.delete(key); refreshTreeSelection(); redrawChosen();
+          }, running && current.some(value => keyFor(value) === key)));
         }
         if (!selected.size) chosen.createDiv({ cls: "sb-muted", text: "No tasks selected. You can use this block without a routine." });
       };
-      const addChoice = (host, item) => {
-        const line = host.createDiv({ cls: "sb-row" });
-        const check = line.createEl("input", { type: "checkbox" });
-        checks.set(check, keyFor(item));
-        check.checked = selected.has(keyFor(item));
-        check.disabled = running && current.some(value => keyFor(value) === keyFor(item));
-        check.setAttribute("aria-label", `Select ${item.displayText} from ${item.target.path}`);
-        check.onchange = () => {
-          if (check.checked) selected.set(keyFor(item), item);
-          else selected.delete(keyFor(item));
-          redrawChosen();
-        };
-        line.createSpan({ text: `${item.displayText} · ${item.target.path}` });
-      };
       if (suggestions.length) {
         panel.createEl("h5", { text: "Suggested from the plan" });
-        const suggested = panel.createDiv();
-        suggestions.forEach(item => addChoice(suggested, item));
+        for (const item of suggestions) {
+          const line = panel.createDiv({ cls: "sb-row" });
+          line.createSpan({ text: item.displayText });
+          line.appendChild(button("View task tree", () => notePicker.select(item.target)));
+        }
       }
       panel.createEl("h5", { text: "Selected tasks" });
       panel.createDiv({ cls: "sb-muted", text: "Add tasks while you work; your current task and timer continue. Pause the routine before removing existing tasks." });
       panel.appendChild(chosen); redrawChosen();
-      const search = panel.createEl("input", { type: "search", placeholder: "Search tasks or notes…" });
-      search.setAttribute("aria-label", "Search tasks or notes");
+      panel.createEl("h5", { text: "1. Select a note" });
+      const noteHost = panel.createDiv();
+      const noteLabel = panel.createEl("h5", { text: "2. Select tasks" });
       const results = panel.createDiv({ cls: "sb-task-results" });
-      results.style.maxHeight = "300px"; results.style.overflowY = "auto";
-      let indexPromise, generation = 0;
-      const buildIndex = async () => {
-        const items = [];
-        for (const target of app.vault.getMarkdownFiles()) {
-          const content = await (app.vault.cachedRead ? app.vault.cachedRead(target) : app.vault.read(target));
-          const lines = content.split(/\r?\n/);
-          lines.forEach((line, lineIndex) => {
-            if (!/^\s*[-*+]\s+\[ \]/.test(line)) return;
-            items.push({ target, line, lineIndex, blockId: line.match(/\^([\p{L}\p{N}_-]+)\s*$/u)?.[1],
-              displayText: RR.taskDisplay(line), isTask: true });
-          });
-        }
-        return items;
-      };
-      search.oninput = async () => {
-        const request = ++generation, query = search.value.trim().toLocaleLowerCase();
-        results.empty();
-        if (!query) return;
-        results.createDiv({ cls: "sb-muted", text: "Searching…" });
+      results.createDiv({ cls: "sb-muted", text: "Select a note to see its incomplete tasks." });
+      let generation = 0;
+      const selectNote = async target => {
+        const request = ++generation;
+        refreshTreeSelection = () => {};
+        noteLabel.textContent = "2. Select tasks · " + target.path;
+        results.empty(); results.createDiv({ cls: "sb-muted", text: "Loading tasks…" });
         try {
-          indexPromise ??= buildIndex();
-          const items = await indexPromise;
+          const content = await (app.vault.cachedRead ? app.vault.cachedRead(target) : app.vault.read(target));
           if (request !== generation) return;
-          results.empty();
-          const words = query.split(/\s+/);
-          const matches = items.filter(item => words.every(word => `${item.displayText} ${item.target.path}`.toLocaleLowerCase().includes(word)));
-          matches.slice(0, 50).forEach(item => addChoice(results, item));
-          results.createDiv({ cls: "sb-muted", text: matches.length > 50 ? `${matches.length} matches. Refine your search to see more.` : `${matches.length} matching tasks` });
-        } catch (error) { results.empty(); results.createDiv({ cls: "sb-error", text: error.message }); indexPromise = null; }
+          const parsed = RR.parseRoutineText(content.replace(/\r\n/g, "\n"));
+          const trees = RR.taskBearingTree(parsed.tasks.filter(node => !node.parentId))
+            .map(RRE.openSelectionTree).filter(Boolean);
+          const nodes = RR.flatten(trees), byLine = new Map(nodes.map(node => [node.line, node]));
+          const lineFor = item => item.blockId
+            ? parsed.tasks.find(node => node.sourceLine.trimEnd().endsWith(`^${item.blockId}`))?.line
+            : item.lineIndex;
+          const coveredLines = items => {
+            const covered = new Set();
+            for (const item of items) {
+              if (item.target.path !== target.path) continue;
+              const root = parsed.tasks.find(node => node.line === lineFor(item));
+              if (root) RR.flatten([root]).forEach(node => covered.add(node.line));
+            }
+            return covered;
+          };
+          const protectedLines = coveredLines(current);
+          const protectedRoots = new Set(current.filter(item => item.target.path === target.path).map(lineFor));
+          const state = { taskQuery: "", collapsedIds: [] };
+          const toItem = node => ({ target, line: node.sourceLine, lineIndex: node.line,
+            blockId: node.sourceLine.match(/\^([\p{L}\p{N}_-]+)\s*$/u)?.[1], displayText: node.display, isTask: true });
+          const syncSelection = () => {
+            // A fully enabled branch is one linked task tree. For a partial
+            // branch, link only its enabled subtrees; never link a child twice.
+            for (const [key, item] of selected) {
+              if (item.target.path === target.path && byLine.has(lineFor(item))) selected.delete(key);
+            }
+            const full = node => node.selected !== false && node.children.every(full);
+            const visit = node => {
+              if (node.selected === false) return;
+              const containsProtectedRoot = running && RR.flatten(node.children).some(part => protectedRoots.has(part.line));
+              if (full(node) && !containsProtectedRoot) { const item = toItem(node); selected.set(keyFor(item), item); }
+              else node.children.forEach(visit);
+            };
+            trees.forEach(visit);
+            redrawChosen();
+          };
+          const renderTree = () => {
+            results.empty();
+            RRE.renderSelection(results, {
+              app, state, tasks: trees, render: renderTree, onChange: syncSelection,
+              allowReorder: false,
+              locked: node => running && RR.flatten([node]).some(part => protectedLines.has(part.line)),
+              onReset: () => {
+                nodes.forEach(node => { node.selected = initialFlags.get(node.line); });
+              },
+            });
+          };
+          refreshTreeSelection = () => {
+            const covered = coveredLines(selected.values());
+            nodes.forEach(node => { node.selected = node.children.length > 0 || covered.has(node.line); });
+            renderTree();
+          };
+          refreshTreeSelection();
+          const initialFlags = new Map(nodes.map(node => [node.line, node.selected]));
+        } catch (error) {
+          if (request !== generation) return;
+          results.empty(); results.createDiv({ cls: "sb-error", text: error.message });
+        }
       };
+      const notePicker = RRE.renderNotePicker(noteHost, { app, onSelect: selectNote });
       const controls = panel.createDiv({ cls: "sb-row" });
       const pickerPath = dailyPath;
       controls.appendChild(button("Use selected tasks", () => enqueueEmbedded(async () => {
@@ -451,12 +483,12 @@ try {
           closedTaskPickers.add(entry.id);
           saveEmbeddedState();
           await write(before, lines.join("\n"));
-        } catch (error) { indexPromise = null; new Notice(error.message); }
+        } catch (error) { new Notice(error.message); }
       })));
       controls.appendChild(button("Cancel", () => { taskPickerKey = null; closedTaskPickers.add(entry.id); panel.hidden = true; }));
     };
     row.appendChild(button("Choose tasks", open));
-    if (!panel.hidden) await open();
+    if (!panel.hidden) await open(false);
   };
   const completeTask = async (_dailyText, evidence) => {
     if (!evidence.blockId || evidence.lineIndex < 0 || !/- \[ \]/.test(evidence.line)) return new Notice("Linked canonical task is not an incomplete checkbox");

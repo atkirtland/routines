@@ -5,32 +5,44 @@ const S = require('../schedule-runner.js');
 require('../routine-runner.js');
 const E = require('../routine-runner-embed.js');
 class Element {
-  constructor(tag, options = {}) { this.tag = tag; this.children = []; this.style = { setProperty() {} }; Object.assign(this, options); }
+  constructor(tag, options = {}) { this.tag = tag; this.children = []; this.events = {}; this.style = { setProperty() {} }; Object.assign(this, options, options.attr || {}); }
   appendChild(child) { child.parent = this; this.children.push(child); return child; }
   createEl(tag, options) { return this.appendChild(new Element(tag, options)); }
   createDiv(options) { return this.createEl('div', options); }
   createSpan(options) { return this.createEl('span', options); }
   empty() { this.children = []; }
-  addClass() {}
+  addClass(value) { this.cls = [this.cls, value].filter(Boolean).join(' '); }
   setAttribute() {}
-  addEventListener() {}
+  addEventListener(name, fn) { this.events[name] = fn; }
   showModal() {}
   close() {}
   remove() { this.parent.children = this.parent.children.filter(x => x !== this); }
 }
 const find = (node, predicate) => predicate(node) ? node : node.children.map(x => find(x, predicate)).find(Boolean);
-const byLabel = (node, label) => find(node, x => x.textContent === label);
+const byLabel = (node, label) => find(node, x => x.tag === 'button' && (x.textContent === label || x.text === label));
+const chooseNote = async (panel, path) => {
+  const input = find(panel, x => x.placeholder === 'Type a note name…');
+  input.value = path; input.events.input();
+  await byLabel(find(panel, x => x.cls?.includes('rr-note-results')), path).events.click();
+};
+const taskSearch = panel => find(panel, x => x.cls?.split(' ').includes('rr-task-search'));
+const treeRow = (panel, label) => find(panel, x => x.cls?.split(' ').includes('rr-review-item') && find(x, y => y.cls === 'rr-review-label' && y.text === label));
+const selectTask = (panel, label, enabled = true) => {
+  const cell = find(treeRow(panel, label), x => x.cls === 'rr-checkbox-cell');
+  const check = find(cell, x => x.type === 'checkbox');
+  check.checked = enabled; check.events.change();
+};
 const notePath = '2026-09-29.md';
 const initial = '## Plan\n- 0900 Work ^p-work\n- 1000 Break ^p-break\n- 1100 Later ^p-later\n\n## Actual\n- 0900 Work ^a-work-1\n- 1000 Break ^a-break-1\n';
 async function setup(running = false, note = initial, extraFiles = [], sessions = null) {
   const files = new Map([[notePath, note], ['Runner/cache/schedule-runner-state.yaml', JSON.stringify({ 'schedule-runner-state-version': 2, sessions: { 'p-break': { running } } })]]);
   for (const [path, text] of extraFiles) files.set(path, text);
   if (sessions) files.set('Runner/cache/schedule-runner-state.yaml', JSON.stringify({ 'schedule-runner-state-version': 2, sessions }));
-  const root = new Element('root'), body = new Element('body'), notices = [], routineOptions = [];
+  const root = new Element('root'), body = new Element('body'), notices = [], routineOptions = [], reads = [];
   const app = { metadataCache: { getFileCache: () => ({}), getFirstLinkpathDest: path => files.has(path) ? { path } : null }, internalPlugins: { plugins: {} }, vault: {
     getMarkdownFiles: () => [...files.keys()].filter(path => path.endsWith('.md')).map(path => ({ path })),
     getAbstractFileByPath: path => files.has(path) ? { path } : null,
-    read: async file => files.get(file.path), modify: async (file, text) => files.set(file.path, text),
+    read: async file => { reads.push(file.path); return files.get(file.path); }, modify: async (file, text) => files.set(file.path, text),
     create: async (path, text) => { files.set(path, text); return { path }; }, adapter: { read: async () => '' },
   } };
   await vm.runInNewContext(fs.readFileSync(require.resolve('../schedule-runner-ui.js'), 'utf8'), {
@@ -41,7 +53,7 @@ async function setup(running = false, note = initial, extraFiles = [], sessions 
     ScheduleRunner: S, RoutineRunner: require('../routine-runner.js'), RoutineRunnerEmbed: { ...E, model: E.model, createRunState: E.createRunState, renderPurgeCacheButton() {}, renderSession(_host, options) { routineOptions.push(options); return { dispose() {} }; }, installStyles() {}, serializeSession: x => x, deserializeSession: x => x, runningSession: x => !!x?.running },
     document: { body, createElement: tag => new Element(tag) }, window: {}, setTimeout, clearTimeout,
   });
-  return { root, body, files, notices, routineOptions };
+  return { root, body, files, notices, routineOptions, reads };
 }
 (async () => {
   const taskSource = '- [ ] Morning -- private comment ⏱️ 5:00 ➕ 2026-09-27 ^morning';
@@ -103,23 +115,35 @@ async function setup(running = false, note = initial, extraFiles = [], sessions 
   // A planned block offers its linked tasks, and search can replace them without editing Plan.
   const plannedNote = '- [ ] Suggested ^suggested\n## Plan\n- 0900 Focus [[#^suggested]] ^p-focus\n';
   const picked = await setup(false, plannedNote, [['Tasks.md', '- [ ] Write report\n- [x] Finished report ^finished\n'], ['Other.md', '- [ ] Review report ^review']]);
-  await byLabel(picked.root, 'Start late').onclick();
+  await (byLabel(picked.root, 'Start late') || byLabel(picked.root, 'Start')).onclick();
   let panel = find(picked.root, x => x.cls === 'sb-task-picker');
   assert.equal(panel.hidden, false, 'Entering a block opens its task picker');
   assert(find(panel, x => x.text === 'Suggested from the plan'));
-  assert(find(panel, x => x.type === 'checkbox').checked, 'Planned tasks are suggested and selected');
+  assert(byLabel(panel, 'Remove'), 'Planned task trees are selected initially');
   await byLabel(panel, 'Remove').onclick();
-  assert.equal(find(panel, x => x.type === 'checkbox').checked, false, 'Removing a task updates its suggestion checkbox');
-  let search = find(panel, x => x.type === 'search');
-  search.value = 'report'; await search.oninput();
+  assert(!byLabel(panel, 'Remove'), 'A planned task tree can be removed');
+  assert(find(panel, x => x.cls?.includes('rr-note-results')).hidden, 'No notes are suggested before typing');
+  assert(!taskSearch(panel), 'Task trees appear only after choosing a note');
+  picked.reads.length = 0;
+  const noteInput = find(panel, x => x.placeholder === 'Type a note name…');
+  noteInput.events.focus();
+  assert(find(panel, x => x.cls?.includes('rr-note-results')).hidden, 'Focusing an empty search does not suggest notes');
+  noteInput.value = 'Tasks'; noteInput.events.input();
+  assert.deepEqual(picked.reads, [], 'Searching note names reads no note contents');
+  await chooseNote(panel, 'Tasks.md');
+  assert.deepEqual(picked.reads, ['Tasks.md'], 'Only the selected note is read');
+  let search = taskSearch(panel);
+  search.value = 'report'; await search.events.input();
   let results = find(panel, x => x.cls === 'sb-task-results');
-  assert(find(results, x => x.text === '2 matching tasks'), 'Search excludes completed tasks');
-  const check = find(results, x => x.type === 'checkbox');
-  check.checked = true; check.onchange();
-  search.value = 'Other review'; await search.oninput();
+  assert(treeRow(panel, 'Write report'), 'Search shows tasks in the selected note');
+  assert(!treeRow(panel, 'Finished report') && !treeRow(panel, 'Review report'), 'Completed tasks and other notes are excluded');
+  assert.deepEqual(picked.reads, ['Tasks.md'], 'Filtering tasks reuses the selected note');
+  selectTask(panel, 'Write report');
+  await chooseNote(panel, 'Other.md');
+  search = taskSearch(panel);
+  search.value = 'review'; await search.events.input();
   results = find(panel, x => x.cls === 'sb-task-results');
-  const otherCheck = find(results, x => x.type === 'checkbox');
-  otherCheck.checked = true; otherCheck.onchange();
+  selectTask(panel, 'Review report');
   await byLabel(panel, 'Use selected tasks').onclick();
   assert.deepEqual(picked.notices, []);
   const pickedText = picked.files.get(notePath);
@@ -156,10 +180,10 @@ async function setup(running = false, note = initial, extraFiles = [], sessions 
   await byLabel(live.root, 'Choose tasks').onclick();
   let livePanel = find(live.root, x => x.cls === 'sb-task-picker');
   assert(byLabel(livePanel, 'Remove').disabled, 'Existing tasks cannot be removed during a running timer');
-  let liveSearch = find(livePanel, x => x.type === 'search');
-  liveSearch.value = 'Next'; await liveSearch.oninput();
-  let liveCheck = find(livePanel, x => x.type === 'checkbox');
-  liveCheck.checked = true; liveCheck.onchange();
+  await chooseNote(livePanel, 'Tasks.md');
+  let liveSearch = taskSearch(livePanel);
+  liveSearch.value = 'Next'; await liveSearch.events.input();
+  selectTask(livePanel, 'Next');
   await byLabel(livePanel, 'Use selected tasks').onclick();
   let latest = live.routineOptions.at(-1).state;
   assert.equal(latest.screen, 'run');
@@ -172,10 +196,10 @@ async function setup(running = false, note = initial, extraFiles = [], sessions 
   assert.equal(E.lineForKeys(liveContent, [0, 1], latest.activeLeafKey), 0, 'The current task still resolves for completion');
   await byLabel(live.root, 'Choose tasks').onclick();
   livePanel = find(live.root, x => x.cls === 'sb-task-picker');
-  liveSearch = find(livePanel, x => x.type === 'search');
-  liveSearch.value = 'Outside'; await liveSearch.oninput();
-  liveCheck = find(livePanel, x => x.type === 'checkbox');
-  liveCheck.checked = true; liveCheck.onchange();
+  await chooseNote(livePanel, 'Other.md');
+  liveSearch = taskSearch(livePanel);
+  liveSearch.value = 'Outside'; await liveSearch.events.input();
+  selectTask(livePanel, 'Outside');
   await byLabel(livePanel, 'Use selected tasks').onclick();
   const liveOptions = live.routineOptions.filter(options => options.sourcePath === 'Tasks.md').at(-1);
   assert.deepEqual(liveOptions.state.sessions[liveOptions.state.focusKey], liveState.sessions.Current, 'Adding a second note keeps the original clock');
@@ -190,10 +214,10 @@ async function setup(running = false, note = initial, extraFiles = [], sessions 
   await byLabel(stale.root, 'Start new block').onclick();
   panel = find(stale.root, x => x.cls === 'sb-task-picker');
   assert.equal(panel.hidden, false);
-  search = find(panel, x => x.type === 'search');
-  search.value = 'proposal'; await search.oninput();
-  const staleCheck = find(panel, x => x.type === 'checkbox');
-  staleCheck.checked = true; staleCheck.onchange();
+  await chooseNote(panel, 'Tasks.md');
+  search = taskSearch(panel);
+  search.value = 'proposal'; await search.events.input();
+  selectTask(panel, 'Draft proposal');
   stale.files.set('Tasks.md', '- [ ] Different task');
   const beforeStale = stale.files.get(notePath);
   await byLabel(panel, 'Use selected tasks').onclick();
@@ -208,5 +232,88 @@ async function setup(running = false, note = initial, extraFiles = [], sessions 
   await byLabel(panel, 'Use selected tasks').onclick();
   assert(S.actualState(empty.files.get(notePath)).mainLeaf, 'Removing the only task keeps the time block active');
   assert.equal(find(empty.root, x => x.cls === 'sb-task-picker').hidden, true, 'An empty selection can be confirmed');
+
+  // Planned contexts use the same picker and keep the main activity running.
+  const contextNote = initial.replace('- 1100 Later ^p-later', '- 1100 Later ^p-later\n- 1000-1100 Cowork [[Tasks.md#^current]] ^p-cowork');
+  const context = await setup(false, contextNote, [['Tasks.md', liveContent]]);
+  const contextChoice = find(context.root, x => x.cls === 'sb-card sb-indent' && find(x, y => y.tag === 'strong' && y.text === 'Cowork Current'));
+  await (byLabel(contextChoice, 'Start') || byLabel(contextChoice, 'Start late')).onclick();
+  let contextState = S.actualState(context.files.get(notePath));
+  assert.equal(contextState.mainLeaf.id, 'a-break-1');
+  assert.equal(contextState.contexts.length, 1);
+  let contextCard = find(context.root, x => x.cls === 'sb-card sb-active' && byLabel(x, 'End'));
+  let contextPanel = find(contextCard, x => x.cls === 'sb-task-picker');
+  assert.equal(contextPanel.hidden, false);
+  assert(find(contextPanel, x => x.text === 'Suggested from the plan'));
+  await chooseNote(contextPanel, 'Tasks.md');
+  const contextSearch = taskSearch(contextPanel);
+  contextSearch.value = 'Next'; contextSearch.events.input();
+  selectTask(contextPanel, 'Next');
+  await byLabel(contextPanel, 'Use selected tasks').onclick();
+  contextState = S.actualState(context.files.get(notePath));
+  assert.equal(contextState.mainLeaf.id, 'a-break-1');
+  assert.equal(S.taskLinks(contextState.contexts[0].body).length, 2);
+  const contextRoutine = context.routineOptions.filter(options => options.rootBlockId === 'current+next').at(-1);
+  assert(contextRoutine?.canStart, 'A context can run its selected tasks');
+  contextRoutine.state.running = true;
+  await byLabel(context.root, 'Refresh').onclick();
+  contextCard = find(context.root, x => x.cls === 'sb-card sb-active' && byLabel(x, 'End'));
+  assert(byLabel(contextCard, 'End').disabled, 'Pause a context routine before ending the context');
+  assert.equal(byLabel(contextCard, 'Choose tasks').disabled, false, 'A running context can add tasks');
+  assert.deepEqual(context.notices, []);
+
+  // Newly entered contexts also accept task selection from a note.
+  const newContext = await setup(false, initial, [['Tasks.md', liveContent]]);
+  find(newContext.root, x => x.placeholder === 'Block description').value = 'New context';
+  await byLabel(newContext.root, 'Start new context').onclick();
+  contextCard = find(newContext.root, x => x.cls === 'sb-card sb-active' && byLabel(x, 'End'));
+  contextPanel = find(contextCard, x => x.cls === 'sb-task-picker');
+  await chooseNote(contextPanel, 'Tasks.md');
+  selectTask(contextPanel, 'Current');
+  await byLabel(contextPanel, 'Use selected tasks').onclick();
+  const withTasks = S.actualState(newContext.files.get(notePath));
+  assert.equal(withTasks.mainLeaf.id, 'a-break-1');
+  assert.equal(S.taskLinks(withTasks.contexts[0].body)[0].blockId, 'current');
+  assert(newContext.routineOptions.some(options => options.canStart && options.sourcePath === 'Tasks.md'));
+  assert.deepEqual(newContext.notices, []);
+
+  // The shared selector retains tree structure and lets users select branches
+  // or only individual descendants, without duplicating parent/child links.
+  const treeContent = '- [ ] Morning ^morning\n  - [ ] Stretch ^stretch\n  - [ ] Read ^read\n  - [x] Finished ^finished\n';
+  const branch = await setup(false, initial, [['Trees.md', treeContent]]);
+  await byLabel(branch.root, 'Choose tasks').onclick();
+  const branchPanel = find(branch.root, x => x.cls === 'sb-task-picker');
+  await chooseNote(branchPanel, 'Trees.md');
+  assert(treeRow(branchPanel, 'Morning') && treeRow(branchPanel, 'Stretch') && treeRow(branchPanel, 'Read'));
+  assert(!treeRow(branchPanel, 'Finished'));
+  assert(byLabel(branchPanel, 'Expand') && byLabel(branchPanel, 'Collapse') && byLabel(branchPanel, 'Enable'), 'Uses Routine Runner tree controls');
+  selectTask(branchPanel, 'Morning');
+  await byLabel(branchPanel, 'Use selected tasks').onclick();
+  assert.deepEqual(S.taskLinks(S.actualState(branch.files.get(notePath)).mainLeaf.body), [{ path: 'Trees.md', blockId: 'morning' }]);
+  await byLabel(branch.root, 'Choose tasks').onclick();
+  const partialPanel = find(branch.root, x => x.cls === 'sb-task-picker');
+  await chooseNote(partialPanel, 'Trees.md');
+  selectTask(partialPanel, 'Read', false);
+  await byLabel(partialPanel, 'Use selected tasks').onclick();
+  assert.deepEqual(S.taskLinks(S.actualState(branch.files.get(notePath)).mainLeaf.body), [{ path: 'Trees.md', blockId: 'stretch' }], 'A partial branch links only enabled subtrees');
+  assert.deepEqual(branch.notices, []);
+
+  const nestedContent = '- [ ] Work ^work\n  - [ ] Current ^current\n  - [ ] Next ^next\n';
+  const nestedRoot = E.model(nestedContent, 1).root;
+  nestedRoot._runKey = 'Current';
+  const nested = await setup(false, liveNote, [['Tasks.md', nestedContent]], {
+    'p-focus': { ...liveState, runTree: [nestedRoot], initialRunTree: [nestedRoot] },
+  });
+  await byLabel(nested.root, 'Choose tasks').onclick();
+  const nestedPanel = find(nested.root, x => x.cls === 'sb-task-picker');
+  await chooseNote(nestedPanel, 'Tasks.md');
+  const parentSelection = find(treeRow(nestedPanel, 'Work'), x => x.cls === 'rr-checkbox-cell');
+  assert(find(parentSelection, x => x.type === 'checkbox').disabled, 'An ancestor cannot disable the current task');
+  selectTask(nestedPanel, 'Next');
+  await byLabel(nestedPanel, 'Use selected tasks').onclick();
+  assert.deepEqual(S.taskLinks(S.actualState(nested.files.get(notePath)).mainLeaf.body).map(link => link.blockId), ['current', 'next'], 'Adding a sibling preserves the running root rather than replacing it with its parent');
+  const nestedSession = nested.routineOptions.at(-1).state;
+  assert.deepEqual(nestedSession.sessions[nestedSession.focusKey], liveState.sessions.Current);
+  assert.deepEqual(nested.notices, []);
   console.log('schedule-runner switch UI: all tests passed');
 })().catch(error => { console.error(error); process.exitCode = 1; });
