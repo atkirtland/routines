@@ -392,7 +392,9 @@ try {
           results.empty(); results.createDiv({ cls: "sb-error", text: error.message });
         }
       };
-      const notePicker = RRE.renderNotePicker(noteHost, { app, onSelect: selectNote });
+      const notePicker = RRE.renderNotePicker(noteHost, {
+        app, moment, onSelect: selectNote, onNotice: message => new Notice(message, 6000),
+      });
       const controls = panel.createDiv({ cls: "sb-row" });
       const pickerPath = dailyPath;
       controls.appendChild(button("Use selected tasks", () => enqueueEmbedded(async () => {

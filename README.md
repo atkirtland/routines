@@ -14,6 +14,8 @@ The Tasks plugin is optional; the runners use it for completion, recurrence, and
 
 Open **Routine Runner**, choose a note and optional section, select tasks, then start.
 
+Both runners have a **Today** button beside the note search, using your Daily notes plugin's folder and date format. In task trees, the switches on the right include tasks in the run. Completion checkboxes stay hidden until you choose **Show completion checkboxes**.
+
 ```md
 - [ ] Morning routine
   - [ ] Stretch ⏱️ 5:00

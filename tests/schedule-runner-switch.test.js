@@ -56,6 +56,50 @@ async function setup(running = false, note = initial, extraFiles = [], sessions 
   return { root, body, files, notices, routineOptions, reads };
 }
 (async () => {
+  // Both hosts use this picker: Today must resolve configured daily-note paths
+  // without searching or reading unrelated notes.
+  const pickerHost = new Element('div'), pickerNotices = [], dailySelections = [];
+  const daily = { path: 'Daily/2026-09-29.md', extension: 'md' };
+  const dailyPlugin = { enabled: true, instance: { options: { folder: '/Daily/', format: 'YYYY-MM-DD' } } };
+  E.renderNotePicker(pickerHost, {
+    app: { internalPlugins: { getPluginById: () => dailyPlugin }, vault: {
+      getAbstractFileByPath: path => path === daily.path ? daily : null,
+      getMarkdownFiles: () => { throw new Error('Today must not index notes'); },
+    } },
+    moment: () => ({ format: format => { assert.equal(format, 'YYYY-MM-DD'); return '2026-09-29'; } }),
+    onNotice: message => pickerNotices.push(message), onSelect: file => dailySelections.push(file),
+  });
+  await byLabel(pickerHost, 'Today').events.click();
+  assert.deepEqual(dailySelections, [daily]);
+  dailyPlugin.instance.options.folder = 'Missing';
+  await byLabel(pickerHost, 'Today').events.click();
+  assert.match(pickerNotices.pop(), /not found at Missing\/2026-09-29.md/);
+  dailyPlugin.enabled = false;
+  await byLabel(pickerHost, 'Today').events.click();
+  assert.match(pickerNotices.pop(), /Enable Obsidian/);
+
+  const selectionHost = new Element('div'), selectionState = {}, selectionTasks = require('../routine-runner.js').parseRoutineText('- [ ] Task').tasks;
+  let statusWrites = 0;
+  const renderSelection = () => {
+    selectionHost.empty();
+    E.renderSelection(selectionHost, { state: selectionState, tasks: selectionTasks, render: renderSelection,
+      onCheck: async () => { statusWrites++; return { checked: true }; } });
+  };
+  renderSelection();
+  assert(!find(find(selectionHost, x => x.cls === 'rr-status-checkbox-cell'), x => x.type === 'checkbox'), 'Completion is hidden by default');
+  let inclusion = find(selectionHost, x => x.role === 'switch');
+  assert.equal(inclusion['aria-label'], 'Include in run: Task');
+  inclusion.checked = false; inclusion.events.change();
+  assert.equal(statusWrites, 0, 'Disabling a task must never complete it');
+  assert.equal(selectionTasks[0].selected, false);
+  byLabel(selectionHost, 'Show completion checkboxes').events.click();
+  const completion = find(find(selectionHost, x => x.cls === 'rr-status-checkbox-cell'), x => x.type === 'checkbox');
+  assert(completion && !completion.disabled);
+  completion.checked = true; await completion.events.change();
+  assert.equal(statusWrites, 1);
+  byLabel(selectionHost, 'Hide completion checkboxes').events.click();
+  assert(!find(find(selectionHost, x => x.cls === 'rr-status-checkbox-cell'), x => x.type === 'checkbox'));
+
   const taskSource = '- [ ] Morning -- private comment ⏱️ 5:00 ➕ 2026-09-27 ^morning';
   const linked = await setup(false, `${taskSource}\n- [ ] Later ^later\n## Plan\n- 0900 p [[#^morning]] ^p-morning\n- 1100 q [[#^later]] ^p-later\n## Actual\n- 0900 p [[#^morning]] ^a-morning-1\n`);
   const sharedLabel = E.model(taskSource, 0).root.display;

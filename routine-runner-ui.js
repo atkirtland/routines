@@ -27,10 +27,6 @@ style.textContent = `
     .rr-header { display:flex; align-items:center; justify-content:space-between; gap:0.75em; margin-bottom:0.5em; }
     .rr-link { cursor:pointer; font-size:0.85em; color:var(--text-muted); }
     .rr-link:hover { color:var(--text-normal); }
-    .rr-note-row { display:flex; align-items:stretch; gap:0.5em; margin-bottom:0.5em; }
-    .rr-note-row .rr-input { flex:1 1 auto; min-width:0; width:auto; margin:0; }
-    .rr-daily-btn { flex:none; padding:6px 10px; border-radius:6px; border:1px solid var(--background-modifier-border); background:var(--interactive-normal); color:var(--text-normal); cursor:pointer; white-space:nowrap; }
-    .rr-daily-btn:hover { background:var(--interactive-hover); }
     .rr-input { width:100%; box-sizing:border-box; padding:6px 10px; border-radius:6px; border:1px solid var(--background-modifier-border); background:var(--background-primary); color:var(--text-normal); margin-bottom:0.5em; }
     .rr-toggle-row { display:flex; align-items:center; gap:0.5em; margin-bottom:0.75em; color:var(--text-muted); font-size:0.9em; }
     .rr-toggle-row label { cursor:pointer; }
@@ -609,31 +605,8 @@ function renderNoteCombo() {
   const picker = RRE.renderNotePicker(container, {
     app, file: state.file, query: state.noteQuery, excludePath: CACHE_PATH,
     onQueryChange: value => { state.noteQuery = value; },
-    onSelect: selectFile,
-    renderActions: (row, select) => {
-      const dailyBtn = row.createEl("button", { cls: "rr-daily-btn", text: "Today",
-        attr: { type: "button", title: "Use today's Daily Note" } });
-      dailyBtn.addEventListener("click", async () => {
-        const dailyNotes = app.internalPlugins?.getPluginById?.("daily-notes");
-        if (!dailyNotes?.enabled || !dailyNotes.instance) {
-          new Notice("Enable Obsidian's Daily notes core plugin to use this shortcut.", 6000);
-          return;
-        }
-
-        const options = dailyNotes.instance.options ?? {};
-        const format = options.format || "YYYY-MM-DD";
-        const folder = String(options.folder || "").replace(/^\/+|\/+$/g, "");
-        const datedPath = window.moment().format(format).replace(/^\/+|\/+$/g, "");
-        const path = [folder, datedPath].filter(Boolean).join("/") + ".md";
-        const file = app.vault.getAbstractFileByPath(path);
-        if (!file || file.extension !== "md") {
-          new Notice(`Today's Daily Note was not found at ${path}.`, 6000);
-          return;
-        }
-
-        await select(file);
-      });
-    },
+    onSelect: selectFile, moment,
+    onNotice: message => new Notice(message, 6000),
   });
   if (!state.file) picker.input.focus();
 }

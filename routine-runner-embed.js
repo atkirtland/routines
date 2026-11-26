@@ -116,6 +116,10 @@
     .rr-cache-tools{display:flex;justify-content:flex-end;margin-bottom:.5em}.rr-purge-btn{color:var(--text-muted)}.rr-purge-btn:hover{color:var(--color-red,#e5534b)}
     .rr-setup-tools{position:sticky;top:0;z-index:2;padding:.55em;margin-bottom:.6em;border:1px solid var(--background-modifier-border);border-radius:6px;background:var(--background-primary);box-shadow:0 2px 8px rgba(0,0,0,.12)}
     .rr-note-row{display:flex;gap:.5em;align-items:stretch}.rr-note-row .rr-input{flex:1;min-width:0}.rr-note-results{max-height:200px;overflow:auto;margin-bottom:.75em}.rr-note-results .rr-pick-item{display:block;width:100%;padding:6px 10px;text-align:left;white-space:normal;overflow-wrap:anywhere}
+    .rr-note-row{margin-bottom:.5em}.rr-note-row .rr-input{margin:0;width:auto}.rr-daily-btn{flex:none;padding:6px 10px;border-radius:6px;border:1px solid var(--background-modifier-border);background:var(--interactive-normal);color:var(--text-normal);cursor:pointer;white-space:nowrap}.rr-daily-btn:hover{background:var(--interactive-hover)}
+    .rr-checkbox-cell input.rr-enable-switch{appearance:none;-webkit-appearance:none;position:relative;box-sizing:border-box;flex:none;width:34px;height:20px;margin:0;border:1px solid var(--background-modifier-border);border-radius:12px;background:var(--background-modifier-border);box-shadow:none;cursor:pointer;transition:background .15s}
+    .rr-checkbox-cell input.rr-enable-switch::before{content:"";position:absolute;display:block;left:2px;top:2px;width:14px;height:14px;border-radius:50%;background:var(--text-muted);transform:none;clip-path:none;transition:left .15s}
+    .rr-checkbox-cell input.rr-enable-switch:checked{background:var(--interactive-accent);border-color:var(--interactive-accent)}.rr-checkbox-cell input.rr-enable-switch:checked::before{left:16px;background:var(--text-on-accent);transform:none}.rr-checkbox-cell input.rr-enable-switch::after{display:none}.rr-checkbox-cell input.rr-enable-switch:focus-visible{outline:2px solid var(--interactive-accent);outline-offset:3px}.rr-checkbox-cell input.rr-enable-switch:disabled{opacity:.4;cursor:not-allowed}.rr-status-checkbox-cell:empty{padding:0}
     .rr-tools-row{display:flex;align-items:center;flex-wrap:wrap;gap:.4em}.rr-tools-row+.rr-tools-row{margin-top:.45em}.rr-tools-row .rr-input{flex:1 1 14em;width:auto;margin:0}
     .rr-input{width:100%;box-sizing:border-box;padding:6px 10px;border-radius:6px;border:1px solid var(--background-modifier-border);background:var(--background-primary);color:var(--text-normal);margin-bottom:.5em}
     .rr-tool-btn{padding:4px 8px;font-size:.82em;border-radius:5px;border:1px solid var(--background-modifier-border);background:var(--interactive-normal);color:var(--text-normal);cursor:pointer}.rr-tool-btn:hover{background:var(--interactive-hover)}.rr-reset-btn{margin-left:auto}
@@ -664,6 +668,25 @@
         if (matches[0]) select(matches[0].file);
       } else if (event.key === "Escape") { list.hidden = true; input.blur(); }
     });
+    const today = row.createEl("button", { cls: "rr-daily-btn", text: "Today",
+      attr: { type: "button", title: "Use today's Daily Note" } });
+    today.addEventListener("click", async () => {
+      const dailyNotes = options.app.internalPlugins?.getPluginById?.("daily-notes");
+      if (!dailyNotes?.enabled || !dailyNotes.instance) {
+        options.onNotice?.("Enable Obsidian's Daily notes core plugin to use this shortcut.");
+        return;
+      }
+      const settings = dailyNotes.instance.options ?? {};
+      const folder = String(settings.folder || "").replace(/^\/+|\/+$/g, "");
+      const datedPath = options.moment().format(settings.format || "YYYY-MM-DD").replace(/^\/+|\/+$/g, "");
+      const path = [folder, datedPath].filter(Boolean).join("/") + ".md";
+      const file = options.app.vault.getAbstractFileByPath(path);
+      if (!file || file.extension !== "md") {
+        options.onNotice?.(`Today's Daily Note was not found at ${path}.`);
+        return;
+      }
+      await select(file);
+    });
     options.renderActions?.(row, select);
     return { input, list, select };
   }
@@ -728,6 +751,12 @@
     action("Disable", () => { selectionNodes().forEach(node => { node.selected = false; }); redraw(); });
     action("Expand", () => { const ids = new Set(structureNodes().map(node => node.id)); state.collapsedIds = state.collapsedIds.filter(id => !ids.has(id)); redraw(); });
     action("Collapse", () => { state.collapsedIds = [...new Set([...state.collapsedIds, ...structureNodes().filter(node => node.children.length).map(node => node.id)])]; redraw(); });
+    if (options.onCheck) {
+      const statusToggle = action(state.showTaskStatus ? "Hide completion checkboxes" : "Show completion checkboxes", () => {
+        state.showTaskStatus = !state.showTaskStatus; redraw();
+      });
+      statusToggle.setAttribute("aria-pressed", String(Boolean(state.showTaskStatus)));
+    }
     action("Reset", () => { state.taskQuery = ""; state.collapsedIds = []; state.setupCursorId = null; options.onReset?.(); redraw(); }, "rr-tool-btn rr-reset-btn");
 
     const list = container.createDiv({ cls: "rr-review-list" });
@@ -746,7 +775,7 @@
       if (state.taskQuery.trim() && !selfMatches) row.addClass("rr-review-item-context");
       if (node.id === state.setupCursorId) row.addClass("rr-review-item-active");
       const statusCell = row.createDiv({ cls: "rr-status-checkbox-cell" });
-      const statusCheckbox = node.checkable === false ? null : statusCell.createEl("input", { attr: { type: "checkbox", title: node.checked ? "Task already has a status" : "Mark task done", "aria-label": `${node.checked ? "Completed" : "Mark done"}: ${node.display}` } });
+      const statusCheckbox = !state.showTaskStatus || !options.onCheck || node.checkable === false ? null : statusCell.createEl("input", { attr: { type: "checkbox", title: node.checked ? "Task already has a status" : "Mark task done", "aria-label": `${node.checked ? "Completed" : "Mark done"}: ${node.display}` } });
       if (statusCheckbox) statusCheckbox.style.transform = `translateX(${depth * 1.25}em)`;
       if (statusCheckbox) statusCheckbox.checked = Boolean(node.checked);
       if (statusCheckbox) statusCheckbox.disabled = Boolean(node.checked) || locked(node) || !options.onCheck;
@@ -810,7 +839,8 @@
         : badges.createSpan({ cls: "rr-badge", text: core.formatDuration(node.estimateMs) });
       if (estimate && options.onEstimate) estimate.addEventListener("click", event => { event.stopPropagation(); editEstimate(); });
       const checkboxCell = row.createDiv({ cls: "rr-checkbox-cell" });
-      const checkbox = node.checkable === false ? null : checkboxCell.createEl("input", { attr: { type: "checkbox" } });
+      const checkbox = node.checkable === false ? null : checkboxCell.createEl("input", { cls: "rr-enable-switch", attr: {
+        type: "checkbox", role: "switch", title: "Include task in this run", "aria-label": `Include in run: ${node.display}` } });
       if (checkbox) checkbox.checked = node.selected !== false;
       if (checkbox) checkbox.disabled = !ancestorsEnabled || locked(node);
       checkbox?.addEventListener("change", () => { core.setTaskSelected(node, checkbox.checked); redraw(); });
