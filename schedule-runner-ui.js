@@ -32,6 +32,9 @@ try {
 
   const root = dv.container;
   let blockSelectorOpen = false;
+  // "switch" picks a replacement main block; "context" only adds an
+  // overlapping context and is available even while a routine is running.
+  let selectorMode = "switch", scrollToSelector = false;
   let taskPickerKey = null;
   const closedTaskPickers = new Set();
   root.empty(); root.addClass("sb-root");
@@ -575,11 +578,15 @@ try {
       } catch (error) { new Notice(error.message); }
     });
     let selector;
-    const openSwitch = () => {
+    const openSelector = async mode => {
       blockSelectorOpen = true;
+      // A mode change rebuilds the selector, which then opens and scrolls itself.
+      if (selectorMode !== mode) { selectorMode = mode; scrollToSelector = true; return render(); }
       selector.hidden = false;
       selector.scrollIntoView?.({ block: "nearest", behavior: "smooth" });
     };
+    const openSwitch = () => openSelector("switch");
+    const openContext = () => openSelector("context");
     const attachedRoutineKeys = new Set();
     if (state.mainChain.length || state.contexts.length) {
       root.createEl("h3", { text: "Active" });
@@ -594,7 +601,10 @@ try {
         attachedRoutineKeys.add(routineKey);
         Object.keys(embeddedRuns.states).filter(key => key.startsWith(`${routineKey}::`)).forEach(key => attachedRoutineKeys.add(key));
         const routineRunning = runningForRoutineKey(routineKey);
-        if (e.role === "main") row.appendChild(button("Switch block", openSwitch, routineRunning));
+        if (e.role === "main") {
+          row.appendChild(button("Switch block", openSwitch, routineRunning));
+          if (e === state.mainLeaf) row.appendChild(button("Add context", openContext));
+        }
         else row.appendChild(button("End", () => enqueueEmbedded(async () => {
           try {
             if (runningForRoutineKey(routineKey)) throw new Error("Pause the routine timer first.");
@@ -642,16 +652,21 @@ try {
       const selectionControls = root.createDiv({ cls: "sb-row" });
       selectionControls.appendChild(button("Select time block", openSwitch));
     }
+    if (!blockSelectorOpen) selectorMode = "switch";
+    const contextOnly = selectorMode === "context";
     selector = root.createDiv({ cls: "sb-block-selector" });
     selector.hidden = !!state.mainLeaf && !blockSelectorOpen;
-    selector.createEl("h3", { text: "Select time block" });
-    selector.createEl("p", { text: "The current block stays active until you choose its replacement. Contexts run alongside it.", cls: "sb-muted" });
+    selector.createEl("h3", { text: contextOnly ? "Add context" : "Select time block" });
+    selector.createEl("p", { text: contextOnly
+      ? "The context runs alongside the current block, which keeps running."
+      : "The current block stays active until you choose its replacement. Contexts run alongside it.", cls: "sb-muted" });
     selector.appendChild(button("Cancel", () => { blockSelectorOpen = false; selector.hidden = true; }));
-    selector.createEl("h4", { text: "Upcoming / active blocks" });
+    selector.createEl("h4", { text: contextOnly ? "Planned contexts" : "Upcoming / active blocks" });
     if (plan.start < 0) selector.createEl("div", { text: "Add a ## Plan section to the selected note.", cls: "sb-muted" });
     if (plan.revision) selector.createEl("div", { text: `Using plan revision: ${plan.revision.heading}`, cls: "sb-muted" });
     const nowHHMM = SB.hhmm(new Date());
-    const selectable = plan.entries.filter(x => x.role !== "boundary" && !x.superseded && (!hasOccurred(x) || isActive(x)));
+    const modeAllows = x => contextOnly ? x.role === "context" : x.role !== "boundary";
+    const selectable = plan.entries.filter(x => modeAllows(x) && !x.superseded && (!hasOccurred(x) || isActive(x)));
     const isPast = e => !isActive(e) && e.start < nowHHMM;
     const renderChoice = async e => {
       const card = selector.createEl("div", { cls: "sb-card sb-indent" }); card.style.setProperty("--depth", e.indent / 2);
@@ -683,16 +698,16 @@ try {
       selector.createEl("h4", { text: "Earlier blocks" });
       for (const e of pastChoices) await renderChoice(e);
     }
-    const endedBlocks = plan.entries.filter(e => e.role !== "boundary" && !e.superseded && hasOccurred(e) && !isActive(e));
+    const endedBlocks = plan.entries.filter(e => modeAllows(e) && !e.superseded && hasOccurred(e) && !isActive(e));
     if (endedBlocks.length) {
-      selector.createEl("h4", { text: "Ended blocks" });
+      selector.createEl("h4", { text: contextOnly ? "Ended contexts" : "Ended blocks" });
       for (const e of endedBlocks) {
         const row = selector.createDiv({ cls: "sb-row" });
         addBodyLabel(row, e.body, await taskEvidences(e.body));
         row.appendChild(button("Restart", () => activate(e), e.role === "main" && switchBlocked(text, e)));
       }
     }
-    selector.createEl("h4", { text: "Unplanned block" });
+    selector.createEl("h4", { text: contextOnly ? "Unplanned context" : "Unplanned block" });
     const description = selector.createEl("input", { type: "text", placeholder: "Block description", value: "" });
     description.setAttribute("aria-label", "Unplanned block description");
     const tools = selector.createDiv({ cls: "sb-row" });
@@ -711,8 +726,9 @@ try {
         await write(current, SB.appendActual(current, `- ${SB.hhmm(new Date())}${context ? "-" : ""} ${body} ^${id}`));
       } catch (error) { new Notice(error.message); }
     });
-    tools.appendChild(button("Start new block", () => startUnplanned(false), state.mainChain.some(e => runningForRoutineKey(routineKeyFor(e)))));
+    if (!contextOnly) tools.appendChild(button("Start new block", () => startUnplanned(false), state.mainChain.some(e => runningForRoutineKey(routineKeyFor(e)))));
     tools.appendChild(button("Start new context", () => startUnplanned(true)));
+    if (scrollToSelector) { scrollToSelector = false; selector.scrollIntoView?.({ block: "nearest", behavior: "smooth" }); }
   }
   await writeEmbeddedState(embeddedStateSnapshot());
   await render();

@@ -136,6 +136,15 @@ async function setup(running = false, note = initial, extraFiles = [], sessions 
   assert(byLabel(guarded.root, 'Restart').disabled);
   assert(byLabel(guarded.root, 'Start new block').disabled);
   assert.equal(byLabel(guarded.root, 'Start new context').disabled, false);
+  assert.equal(byLabel(guarded.root, 'Add context').disabled, false, 'Contexts can be added while the routine timer runs');
+  await byLabel(guarded.root, 'Add context').onclick();
+  assert(find(guarded.root, x => x.text === 'Add context' && x.tag === 'h3'), 'Add context opens a context-only selector');
+  assert(!byLabel(guarded.root, 'Start new block'), 'Context mode cannot replace the running block');
+  find(guarded.root, x => x.placeholder === 'Block description').value = 'Call a friend';
+  await byLabel(guarded.root, 'Start new context').onclick();
+  const guardedContext = S.actualState(guarded.files.get(notePath));
+  assert.equal(guardedContext.mainLeaf.id, 'a-break-1', 'The running block keeps going');
+  assert.equal(guardedContext.contexts[0].body, 'Call a friend');
   assert.equal(guarded.files.get(notePath), initial);
   const unplanned = await setup();
   await byLabel(unplanned.root, 'Switch block').onclick();

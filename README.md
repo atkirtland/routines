@@ -33,7 +33,7 @@ Use `⏱️ mm:ss` or `⏱️ hh:mm:ss` for a time estimate and `🎯` for a cou
 | Pause runner | Take a break; task and unassigned time stop. |
 | Stop | Return to task selection. |
 
-A chime sounds when a task reaches its estimate. Desktop notifications appear where supported. Nothing completes automatically. When all children have a status, the runner asks you to choose a status for their parent.
+A chime sounds when a task reaches its estimate. Desktop notifications appear where supported. Nothing completes automatically. Once every child has been completed or skipped, the runner asks you to choose a status for their parent.
 
 Use **Show task tree** to inspect tasks. The tree lets you reorder tasks, add tasks, edit estimates, or right-click for statuses and deletion. These actions also update the source note. **Undo** on a processed task reverts that action and every later Skip/Done in the run.
 
@@ -58,6 +58,7 @@ Open **Schedule Runner**, select the date, and start a planned block or enter a 
 - **Switch block** changes the current activity. Pause any running task timer first.
 - **Start new block** records unplanned work.
 - **Start new context** records overlapping activity; use **End** to close it.
+- **Add context** on the active block starts a planned or unplanned context alongside it, even while its routine timer is running.
 - **Restart** returns to an ended planned block.
 - Click a recorded time to edit it. Schedule edits have a ten-second **Undo** by default.
 

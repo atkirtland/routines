@@ -705,6 +705,15 @@
     state.taskQuery = state.taskQuery || "";
     state.collapsedIds = Array.isArray(state.collapsedIds) ? state.collapsedIds : [];
     state.setupCursorId = state.setupCursorId || null;
+    // The first time a tree is shown, collapse it to its top level so the
+    // full hierarchy only appears after Expand. A single wrapper root (e.g.
+    // a linked/referenced task) stays open so its children form the top level.
+    if (!state.treeCollapseInitialized && tasks.length) {
+      let level = tasks;
+      while (level.length === 1 && level[0].children.length) level = level[0].children;
+      state.collapsedIds = [...new Set([...state.collapsedIds, ...level.filter(node => node.children.length).map(node => node.id)])];
+      state.treeCollapseInitialized = true;
+    }
     const redraw = focusSearch => {
       options.onChange?.(state);
       options.render();
@@ -757,7 +766,7 @@
       });
       statusToggle.setAttribute("aria-pressed", String(Boolean(state.showTaskStatus)));
     }
-    action("Reset", () => { state.taskQuery = ""; state.collapsedIds = []; state.setupCursorId = null; options.onReset?.(); redraw(); }, "rr-tool-btn rr-reset-btn");
+    action("Reset", () => { state.taskQuery = ""; state.collapsedIds = []; state.treeCollapseInitialized = false; state.setupCursorId = null; options.onReset?.(); redraw(); }, "rr-tool-btn rr-reset-btn");
 
     const list = container.createDiv({ cls: "rr-review-list" });
     list.tabIndex = 0;
@@ -1175,7 +1184,13 @@
     const orderIndex = new Map((state.order || []).map((key, index) => [key, index]));
     const leaves = all.filter(node => core.isRunnableLeaf(node) && !isDone(node))
       .sort((a, b) => (orderIndex.get(keyOf(a)) ?? Number.MAX_SAFE_INTEGER) - (orderIndex.get(keyOf(b)) ?? Number.MAX_SAFE_INTEGER));
-    const readyParents = core.readyParents(fileAll.filter(node => !node.parentId), node => node.checked,
+    // A parent is offered once every child branch has been handled in this
+    // run: checked, skipped (retired), or never part of the run at all.
+    const handledInRun = node => {
+      const runNode = byKey.get(taskKey(node, fileMap));
+      return node.checked || !runNode || retired.has(keyOf(runNode));
+    };
+    const readyParents = core.readyParents(fileAll.filter(node => !node.parentId), handledInRun,
       node => byKey.has(taskKey(node, fileMap)))
       .map(node => byKey.get(taskKey(node, fileMap)))
       .filter(node => node && !retired.has(keyOf(node)));
@@ -1439,8 +1454,10 @@
     const stableRoots = state.runTree?.length ? state.runTree : [current.root];
     const stableLeaves = enabledLeaves(stableRoots);
     const stableKeys = new Set(core.flatten(stableRoots).map(node => node._runKey || keyOf(node)));
-    const hasReadyParent = core.readyParents([current.root], node => node.checked,
-      node => stableKeys.has(keyOf(node))).length > 0;
+    const retiredKeys = new Set(state.retired || []);
+    const hasReadyParent = core.readyParents([current.root],
+      node => node.checked || !stableKeys.has(keyOf(node)) || retiredKeys.has(keyOf(node)),
+      node => stableKeys.has(keyOf(node)) && !retiredKeys.has(keyOf(node))).length > 0;
     if (state.screen === "summary" || (!hasReadyParent && !stableLeaves.some(node => !new Set(state.retired).has(node._runKey || keyOf(node))))) {
       if (!state.summary) {
         if (state.timing) setRunnerMode(state.timing, "stopped");

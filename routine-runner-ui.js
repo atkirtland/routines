@@ -345,6 +345,8 @@ function recomputeTasksForSection() {
 
 function applySection(idx) {
   state.sectionIdx = idx;
+  state.collapsedIds = [];
+  state.treeCollapseInitialized = false;
   recomputeTasksForSection();
   render();
 }
@@ -384,7 +386,9 @@ function enabledLeaves(nodes) {
 function readyParents(nodes = state.runTasks, retired = new Set(state.retiredIds)) {
   const runMap = nodeMap(nodes);
   const sourceRoots = state.allTasks.filter(node => !node.parentId);
-  return RR.readyParents(sourceRoots, node => node.checked,
+  // Children count as handled when checked, skipped (retired), or not part
+  // of this run, so a parent is offered even if some children were skipped.
+  return RR.readyParents(sourceRoots, node => node.checked || retired.has(node.id) || !runMap.has(node.id),
     node => runMap.has(node.id) && !retired.has(node.id)).map(node => runMap.get(node.id));
 }
 
@@ -778,6 +782,7 @@ async function selectFile(file) {
   state.noteQuery = "";
   state.taskQuery = "";
   state.collapsedIds = [];
+  state.treeCollapseInitialized = false;
   state.setupCursorId = null;
   const data = await loadFileData(file);
   state.headings = data.headings;
