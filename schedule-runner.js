@@ -486,6 +486,37 @@
     if (!validation.ok) throw new Error(validation.errors[0]);
     return result;
   }
+  // An entry body is "<tags> <comment> <task links>": the first space-separated
+  // token is the tags, the remaining text is the comment, then links. Links
+  // keep their order so they still line up with the rendered task evidence.
+  const BODY_LINK_RE = /\[\[[^\]]+\]\]/gu;
+  function blockBodyParts(body) {
+    const value = String(body || ""), links = value.match(BODY_LINK_RE) || [];
+    const rest = value.replace(BODY_LINK_RE, " ").replace(/ {2,}/g, " ").trim();
+    const space = rest.indexOf(" ");
+    return { tags: space < 0 ? rest : rest.slice(0, space), comment: space < 0 ? "" : rest.slice(space + 1).trim(), links };
+  }
+  function blockBody({ tags = "", comment = "", links = [] }) {
+    return [tags, comment, ...links].filter(Boolean).join(" ") || '"Block"';
+  }
+  function editActualBody(text, entryLine, changes) {
+    const state = actualState(text), entry = state.section.entries.find(e => e.line === entryLine);
+    if (!entry || entry.role === "boundary") throw new Error("Actual entry no longer exists");
+    const clean = value => String(value ?? "").replace(/\s+/g, " ").trim();
+    const parts = blockBodyParts(entry.body);
+    const tags = "tags" in changes ? clean(changes.tags) : parts.tags;
+    const comment = "comment" in changes ? clean(changes.comment) : parts.comment;
+    if (/\s/.test(tags)) throw new Error("Tags can't contain spaces");
+    if (!tags && comment) throw new Error("Add tags before a comment");
+    if (/\[\[|\]\]|\^/.test(tags + comment)) throw new Error("Tags and comments can't contain [[links]] or ^");
+    if (!tags && !parts.links.length) throw new Error("Enter tags or keep a task.");
+    const lines = state.section.lines.slice(), original = lines[entry.line];
+    const bodyEnd = entry.id ? original.lastIndexOf(`^${entry.id}`) : original.length;
+    const bodyStart = original.lastIndexOf(entry.body, bodyEnd);
+    if (bodyStart < 0) throw new Error("Actual entry changed; refresh and try again");
+    lines[entry.line] = original.slice(0, bodyStart) + blockBody({ tags, comment, links: parts.links }) + original.slice(bodyStart + entry.body.length);
+    return lines.join("\n");
+  }
   function actualIntervals(text) {
     const section = parseSection(text, "Actual"), entries = section.entries;
     return entries.filter(e => e.role !== "boundary").map((entry, index) => {
@@ -550,6 +581,6 @@
   function resolveTaskClassification(taskText, pageProject) { return inlineClassifications(taskText) || pageProject || true; }
 
   return { parseRegistryYaml, tokenize, parseExpression, validateRegistry, classify, formatExpression, shouldShowClassification, parseSection, planEntry, allBlockIds, randomBlockId, ensurePlanIds, ensureActualIds,
-    actualState, actualIntervals, validateActualIntervals, startBlock, switchBlock, switchDepth, endBlock, completedPlanSlugs, taskLinks, taskLink, taskBlockIds, taskBlockId, doneTaskActuals, editActualTime, progressFor, scopeToken, inheritedRequirement,
+    actualState, actualIntervals, validateActualIntervals, startBlock, switchBlock, switchDepth, endBlock, completedPlanSlugs, taskLinks, taskLink, taskBlockIds, taskBlockId, doneTaskActuals, editActualTime, blockBodyParts, blockBody, editActualBody, progressFor, scopeToken, inheritedRequirement,
     replaceIfUnchanged, inlineClassifications, resolveTaskClassification, hhmm, ensureActual, appendActual };
 });

@@ -59,6 +59,7 @@ Open **Schedule Runner**, select the date, and start a planned block or enter a 
 - **Start new block** records unplanned work.
 - **Start new context** records overlapping activity; use **End** to close it.
 - **Add context** on the active block starts a planned or unplanned context alongside it, even while its routine timer is running.
+- Right-click (or long-press) an active block's or context's name to edit its tags and comment. The Actual line keeps the form `- HHMM <tags> <comment> <task links> ^id`: tags are the first space-separated word, and the comment is the rest.
 - **Restart** returns to an ended planned block.
 - Click a recorded time to edit it. Schedule edits have a ten-second **Undo** by default.
 

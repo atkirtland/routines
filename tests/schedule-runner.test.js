@@ -174,6 +174,21 @@ assert.equal(S.scopeToken("eat fish", reg), null);
 assert.deepEqual(S.progressFor({ role: "main", duration: 25 }, { start: "1000" }, new Date("2026-09-27T10:10:00Z")),
   { kind: "relative", start: 600, end: 625, elapsed: 10, duration: 25, percent: 40, overrun: 0 });
 let editNote = `## Actual\n- 1000 Parent ^a-parent-1\n  - 1010 Child ^a-child-1\n- 1030-1100 Context ^a-context-1\n`;
+assert.deepEqual(S.blockBodyParts('w Deep work [[Tasks#^t1]] [[Tasks#^t2]]'), { tags: 'w', comment: 'Deep work', links: ['[[Tasks#^t1]]', '[[Tasks#^t2]]'] });
+assert.deepEqual(S.blockBodyParts('[[Tasks#^t1]]'), { tags: '', comment: '', links: ['[[Tasks#^t1]]'] });
+assert.deepEqual(S.blockBodyParts('Call a friend'), { tags: 'Call', comment: 'a friend', links: [] });
+{
+  const note = '## Actual\n- 0900 w [[Tasks#^t1]] ^a-gym-1\n- 0930- Call ^a-call\n';
+  let edited = S.editActualBody(note, 1, { tags: 'p/運', comment: 'legs day' });
+  assert.equal(edited.split('\n')[1], '- 0900 p/運 legs day [[Tasks#^t1]] ^a-gym-1');
+  edited = S.editActualBody(edited, 1, { comment: '' });
+  assert.equal(edited.split('\n')[1], '- 0900 p/運 [[Tasks#^t1]] ^a-gym-1');
+  edited = S.editActualBody(edited, 2, { comment: 'with Sam' });
+  assert.equal(S.actualState(edited).contexts[0].body, 'Call with Sam');
+  assert.throws(() => S.editActualBody(note, 2, { tags: '' }), /Enter tags/);
+  assert.throws(() => S.editActualBody(note, 2, { tags: '', comment: 'x' }), /Add tags/);
+  assert.throws(() => S.editActualBody(note, 2, { tags: 'a b' }), /Add tags|spaces/);
+}
 assert.throws(() => S.editActualTime(editNote, 1, "start", "1015"), /child/i);
 editNote = S.editActualTime(editNote, 3, "end", "1115");
 assert.match(editNote, /1030-1115/);

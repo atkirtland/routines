@@ -84,7 +84,54 @@ try {
   };
   const addBodyLabel = (row, body, evidences) => {
     if (evidences?.some(evidence => evidence.isTask)) row.createEl("span", { text: "TASK", cls: "sb-task-badge" });
-    row.createEl("strong", { text: displayBody(body, evidences) || "Main boundary" });
+    return row.createEl("strong", { text: displayBody(body, evidences) || "Main boundary" });
+  };
+  // Right-click (or long-press on touch) a running block's name to edit its
+  // project tags and comment on its Actual line.
+  const blockEditor = entry => new Promise(resolve => {
+    const parts = SB.blockBodyParts(entry.body);
+    let settled = false; const modal = document.createElement("dialog"); modal.createEl("h3", { text: "Edit block" });
+    const field = (labelText, value, placeholder) => {
+      const label = modal.createEl("label", { text: labelText }); label.style.display = "block";
+      const input = label.createEl("input", { type: "text", value, placeholder }); input.style.width = "100%"; input.style.display = "block";
+      return input;
+    };
+    const tags = field("Tags", parts.tags, "No spaces, e.g. w or p/運");
+    const comment = field("Comment", parts.comment, "Block comment…");
+    const row = modal.createDiv({ cls: "sb-row" });
+    const finish = value => { if (settled) return; settled = true; resolve(value); modal.close(); modal.remove(); };
+    const save = () => finish({ tags: tags.value, comment: comment.value });
+    row.appendChild(button("Cancel", () => finish(null))); row.appendChild(button("Save", save));
+    for (const input of [tags, comment]) input.addEventListener("keydown", event => { if (event.key === "Enter") { event.preventDefault(); save(); } });
+    modal.addEventListener("cancel", event => { event.preventDefault(); finish(null); });
+    document.body.appendChild(modal); modal.showModal(); comment.focus(); comment.select();
+  });
+  let blockEditorOpen = false;
+  const editBlock = async entry => {
+    // Touch long-press can also fire contextmenu; open only one editor.
+    if (blockEditorOpen) return;
+    blockEditorOpen = true;
+    let changes; try { changes = await blockEditor(entry); } finally { blockEditorOpen = false; }
+    if (!changes) return;
+    try {
+      const current = await app.vault.read(file);
+      const fresh = SB.actualState(current).section.entries.find(item => item.id === entry.id && item.line === entry.line)
+        || SB.actualState(current).section.entries.find(item => entry.id && item.id === entry.id);
+      if (!fresh) throw new Error("This block no longer exists.");
+      const after = SB.editActualBody(current, fresh.line, changes);
+      if (after !== current) await write(current, after);
+    } catch (x) { new Notice(x.message); }
+  };
+  const onBlockMenu = (element, entry) => {
+    element.title = "Right-click or long-press to edit tags and comment";
+    element.addEventListener("contextmenu", event => { event.preventDefault(); event.stopPropagation(); editBlock(entry); });
+    let timer = null;
+    const clear = () => { clearTimeout(timer); timer = null; };
+    element.addEventListener("pointerdown", event => {
+      if (event.pointerType !== "touch") return;
+      clear(); timer = setTimeout(() => { timer = null; editBlock(entry); }, 550);
+    });
+    for (const type of ["pointerup", "pointercancel", "pointerleave"]) element.addEventListener(type, clear);
   };
   const taskEvidence = async link => {
     // An empty link path is Obsidian's current-note shorthand: [[#^block-id]].
@@ -593,7 +640,7 @@ try {
       for (const e of [...state.mainChain, ...state.contexts]) {
         const card = root.createEl("div", { cls: "sb-card sb-active" });
         const evidences = await taskEvidences(e.body);
-        const row = card.createEl("div", { cls: "sb-row" }); addBodyLabel(row, e.body, evidences);
+        const row = card.createEl("div", { cls: "sb-row" }); onBlockMenu(addBodyLabel(row, e.body, evidences), e);
         const time = row.createEl("button", { text: e.role === "context" ? `${e.start}-` : e.start }); time.onclick = () => editTime(text, e);
         if (e.role === "context" && e.end) { const end = row.createEl("button", { text: e.end }); end.onclick = () => editTime(text, e, "end"); }
         const planned = plannedFor(e);

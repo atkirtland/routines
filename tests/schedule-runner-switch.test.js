@@ -161,6 +161,19 @@ async function setup(running = false, note = initial, extraFiles = [], sessions 
   assert.equal(withContext.mainLeaf.id, 'a-break-1');
   assert.equal(withContext.contexts[0].body, 'Coworking');
   assert.equal(unplanned.body.children.length, 0);
+  // Right-click a running block's name to edit its tags and comment.
+  const workLabel = find(unplanned.root, x => x.tag === 'strong' && x.text === 'Break');
+  workLabel.events.contextmenu({ preventDefault() {}, stopPropagation() {} });
+  const editor = unplanned.body.children.at(-1);
+  assert.equal(find(editor, x => x.placeholder === 'No spaces, e.g. w or p/運').value, 'Break');
+  assert.equal(find(editor, x => x.placeholder === 'Block comment…').value, '');
+  find(editor, x => x.placeholder === 'Block comment…').value = 'went for a walk';
+  await byLabel(editor, 'Save').onclick();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  const renamed = S.actualState(unplanned.files.get(notePath));
+  assert.equal(renamed.mainLeaf.id, 'a-break-1');
+  assert.equal(renamed.mainLeaf.body, 'Break went for a walk');
+  assert.equal(unplanned.body.children.length, 0);
   const idle = await setup(false, initial.split('## Actual')[0]);
   assert(byLabel(idle.root, 'Select time block'), 'Idle runner retains its selector entry point');
   assert(!byLabel(idle.root, 'Switch block'));
