@@ -722,6 +722,11 @@
         if (next) { next.focus(); next.setSelectionRange(next.value.length, next.value.length); }
       });
     };
+    const toggleSelection = (node, selected) => {
+      if (options.independentSelection) {
+        core.flatten([node]).filter(item => !locked(item)).forEach(item => { item.selected = selected; });
+      } else core.setTaskSelected(node, selected);
+    };
     const visibleRows = () => {
       const query = state.taskQuery.trim().toLowerCase();
       const collapsed = new Set(state.collapsedIds);
@@ -734,7 +739,7 @@
         if (!selfMatches && !descendantMatches) return;
         const effectiveHere = ancestorsEnabled && node.selected !== false;
         rows.push({ node, siblings, idx, depth, ancestorsEnabled, effectiveHere, selfMatches });
-        if (query || !collapsed.has(node.id)) node.children.forEach((child, childIdx) => visit(child, node.children, childIdx, depth + 1, effectiveHere));
+        if (query || !collapsed.has(node.id)) node.children.forEach((child, childIdx) => visit(child, node.children, childIdx, depth + 1, options.independentSelection || effectiveHere));
       }
       tasks.forEach((node, idx) => visit(node, tasks, idx, 0, true));
       return rows;
@@ -852,7 +857,7 @@
         type: "checkbox", role: "switch", title: "Include task in this run", "aria-label": `Include in run: ${node.display}` } });
       if (checkbox) checkbox.checked = node.selected !== false;
       if (checkbox) checkbox.disabled = !ancestorsEnabled || locked(node);
-      checkbox?.addEventListener("change", () => { core.setTaskSelected(node, checkbox.checked); redraw(); });
+      checkbox?.addEventListener("change", () => { toggleSelection(node, checkbox.checked); redraw(); });
       const reorder = row.createDiv({ cls: "rr-reorder" });
       const rewindTitle = isProcessed ? options.rewindTitle?.(node, nodeKey) : null;
       if (rewindTitle) {
@@ -908,7 +913,7 @@
       else if (event.key === "G") next = rows.length - 1;
       else if (event.key === "g") { if (pendingG) next = 0; pendingG = !pendingG; event.preventDefault(); if (next !== current) { state.setupCursorId = rows[next].node.id; redraw(); } return; }
       else if (event.key === "/") { event.preventDefault(); container.querySelector(".rr-task-search")?.focus(); return; }
-      else if ([" ", "x"].includes(event.key)) { const item = rows[current]; if (item && item.node.checkable !== false && item.ancestorsEnabled && !locked(item.node)) core.setTaskSelected(item.node, item.node.selected === false); }
+      else if ([" ", "x"].includes(event.key)) { const item = rows[current]; if (item && item.node.checkable !== false && item.ancestorsEnabled && !locked(item.node)) toggleSelection(item.node, item.node.selected === false); }
       else if (event.key === "u") { const item = rows[current]; if (item && options.rewindTitle?.(item.node, keyOf(item.node))) { event.preventDefault(); options.onRewind(item.node, keyOf(item.node)); } return; }
       else if (event.key === "h") { const item = rows[current]; if (item?.node.children.length && !state.collapsedIds.includes(item.node.id)) state.collapsedIds.push(item.node.id); }
       else if (event.key === "l") state.collapsedIds = state.collapsedIds.filter(id => id !== rows[current]?.node.id);

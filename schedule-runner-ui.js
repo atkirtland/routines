@@ -1,6 +1,21 @@
 /* Schedule Runner Obsidian/Dataview UI adapter. */
 (async function ({ dv, app, moment, Notice, config }) {
 const DIR = dv.current().file.folder;
+const container = dv.container;
+const configKey = JSON.stringify(config);
+const mounted = container.scheduleRunnerMount;
+if (mounted?.configKey === configKey) {
+  const reattached = mounted.root.parentNode !== container;
+  if (reattached) container.appendChild(mounted.root);
+  await window.__scheduleRunnerRoutineCoordinator?.actionTail.catch(() => {});
+  if (mounted.current()) {
+    if (reattached) mounted.restoreNowAfterAttach?.();
+    return;
+  }
+}
+const dependencies = new Map();
+const stamp = path => app.vault.getAbstractFileByPath(path)?.stat?.mtime ?? null;
+const watch = path => dependencies.set(path, stamp(path));
 const CORE_PATH = `${DIR}/schedule-runner.js`;
 const UNDO_KEY = "__scheduledBlocksUndo";
 
@@ -40,8 +55,25 @@ try {
     file = app.vault.getAbstractFileByPath(dailyPath);
   };
 
-  const root = dv.container;
-  let blockSelectorOpen = false;
+  mounted?.disconnectTimelineObserver?.();
+  container.empty();
+  const root = container.createEl("div");
+  for (const path of [CORE_PATH, `${DIR}/schedule-runner-ui.js`, `${DIR}/routine-runner.js`, `${DIR}/routine-runner-embed.js`, modePath]) watch(path);
+  const taskViews = new Map(), updateRoutineControls = [];
+  const onTaskRefresh = (path, update) => {
+    if (!taskViews.has(path)) taskViews.set(path, []);
+    taskViews.get(path).push(update);
+  };
+  let syncDailyText;
+  async function refreshTasks(path) {
+    const target = app.vault.getAbstractFileByPath(path);
+    if (!target) return;
+    const content = await app.vault.read(target);
+    if (path === dailyPath && !syncDailyText(content)) { await render(); return; }
+    watch(path);
+    for (const update of taskViews.get(path) || []) update(content);
+    updateRoutineControls.forEach(update => update());
+  }
   let switchSource = null, scrollToSelector = false;
   let taskPickerKey = null;
   const closedTaskPickers = new Set();
@@ -63,6 +95,7 @@ try {
     .sb-note[aria-pressed=true],.sb-range-preview{outline:2px solid var(--interactive-accent);z-index:2}
     .sb-edge{position:absolute;left:0;width:100%;height:min(5px,25%);cursor:ns-resize}.sb-edge-start{top:0}.sb-edge-end{bottom:0}
     .sb-range-preview{position:absolute;inset-inline:0;background:var(--text-selection);pointer-events:none}
+    .sb-create-time{position:absolute;inset-inline-start:100%;margin-inline-start:.25em;padding:.15em .35em;border:1px solid var(--background-modifier-border);border-radius:3px;background:var(--background-primary);color:var(--text-normal);font-size:.8em;font-variant-numeric:tabular-nums;white-space:nowrap}
     .sb-now{position:absolute;inset-inline:0;border-top:2px solid var(--color-red);pointer-events:none;z-index:3}
     .sb-now button{position:absolute;right:0;bottom:0;pointer-events:auto;font-size:.75em}
     .sb-timeline>.sb-row{margin-bottom:.4em}`;
@@ -105,10 +138,6 @@ try {
     if (value == null) return null;
     if (!/^(?:[01]\d|2[0-3])[0-5]\d$/.test(value)) { new Notice("Use a valid UTC HHMM time"); return null; }
     return value;
-  };
-  const editTime = async (text, entry, edge = "start") => {
-    const value = await utcPicker(edge === "end" ? entry.end : entry.start); if (!value) return;
-    try { await write(text, SB.editActualTime(text, entry.line, edge, value)); } catch (x) { new Notice(x.message); }
   };
   const actualPlanSlug = entry => entry.id?.match(/^a-(.+)-\d+$/)?.[1] || null;
   const displayBody = (body, evidences) => {
@@ -172,6 +201,7 @@ try {
       ? app.metadataCache.getFirstLinkpathDest(link.path, dailyPath)
       : file || app.vault.getAbstractFileByPath(dailyPath);
     if (!target) return { source: true, label: "linked task not found" };
+    watch(target.path);
     const taskText = await app.vault.read(target), taskLines = taskText.split(/\r?\n/);
     const lineIndex = taskLines.findIndex(x => x.match(new RegExp(`\\^${link.blockId}\\s*$`)));
     const line = lineIndex >= 0 ? taskLines[lineIndex] : "";
@@ -225,8 +255,9 @@ try {
   const writeEmbeddedState = snapshot => {
     const write = enqueueEmbedded(async () => {
       const stateFile = app.vault.getAbstractFileByPath(STATE_PATH);
-      if (stateFile) await app.vault.modify(stateFile, snapshot);
-      else {
+      if (stateFile) {
+        if (await app.vault.read(stateFile) !== snapshot) await app.vault.modify(stateFile, snapshot);
+      } else {
         await RRE.ensureCacheFolder(app, STATE_PATH);
         await app.vault.create(STATE_PATH, snapshot);
       }
@@ -300,15 +331,26 @@ try {
       saveEmbeddedState();
     }
     // renderSession owns selection, execution (via its shared renderRunner), and summary.
-    const view = RRE.renderSession(sessionHost, {
+    const refreshSession = () => enqueueEmbedded(() => refreshTasks(evidence.target.path)).catch(error => new Notice(error.message));
+    const editTask = action => enqueueEmbedded(async () => {
+      const updated = await action();
+      watch(evidence.target.path);
+      if (evidence.target.path === dailyPath && !syncDailyText(await app.vault.read(file))) {
+        refreshSession();
+      } else if (updated?.checked != null) {
+        refreshSession();
+      }
+      return updated;
+    });
+    const options = {
       app, content: evidence.taskText, rootLine: evidence.lineIndex, rootLines, state: runState,
       sourcePath: evidence.target.path, rootBlockId: evidences.map(item => item.blockId).join("+"),
       onStateChange: saveEmbeddedState,
-      onComment: (task, comment) => enqueueEmbedded(async () => {
+      onComment: (task, comment) => editTask(async () => {
         Object.assign(task, await RRE.saveTaskComment(app, evidence.target, task, comment));
       }),
-      onMove: (task, delta) => enqueueEmbedded(() => RRE.moveTask(app, evidence.target, task, delta)),
-      onAdd: (task, description) => enqueueEmbedded(async () => {
+      onMove: (task, delta) => editTask(() => RRE.moveTask(app, evidence.target, task, delta)),
+      onAdd: (task, description) => editTask(async () => {
         const result = await RRE.addTaskAfter(app, evidence.target, task, description, task.parentId === null);
         const added = { ...result.task, id: `live-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, children: [], selected: true };
         const parentKey = task._runKey || runState.focusKey || "";
@@ -316,11 +358,11 @@ try {
         saveEmbeddedState();
         return added;
       }),
-      onEstimate: (task, value) => enqueueEmbedded(() => RRE.updateTaskEstimate(app, evidence.target, task, value)),
-      onCheck: (task, status) => enqueueEmbedded(() => RRE.checkTask(app, evidence.target, task, status)),
-      onDelete: task => enqueueEmbedded(() => RRE.deleteTask(app, evidence.target, task)),
+      onEstimate: (task, value) => editTask(() => RRE.updateTaskEstimate(app, evidence.target, task, value)),
+      onCheck: (task, status) => editTask(() => RRE.checkTask(app, evidence.target, task, status)),
+      onDelete: task => editTask(() => RRE.deleteTask(app, evidence.target, task)),
       onEditError: error => new Notice(`Task tree was not changed: ${error.message}`, 8000),
-      onRefresh: () => enqueueEmbedded(render).catch(error => new Notice(`Schedule runner refresh failed: ${error.message}`)),
+      onRefresh: refreshSession,
       selectionCollapsible: true,
       canStart: taskBlockStarted,
       startBlockedReason: "Start this time block before starting its tasks.",
@@ -329,7 +371,7 @@ try {
       onSummaryAction: () => {
         resetRunState("select");
         saveEmbeddedState();
-        enqueueEmbedded(render).catch(error => new Notice(`Schedule runner refresh failed: ${error.message}`));
+        refreshSession();
       },
       onComplete: async (line, result, status, taskKey) => {
         let undoToken = null;
@@ -341,9 +383,10 @@ try {
           const currentLine = RRE.lineForKeys(current, currentRootLines, taskKey || runState.focusKey) ?? line;
           const transaction = await RRE.completeTaskTransaction(app, evidence.target, current, currentLine, status, result);
           undoToken = transaction.undo;
+          watch(evidence.target.path);
         });
         embeddedCoordinator.actionTail = completion.catch(error => { new Notice(`Task completion failed: ${error.message}`); });
-        await embeddedCoordinator.actionTail;
+        await completion;
         return undoToken;
       },
       onRewind: async actions => {
@@ -352,26 +395,37 @@ try {
         const rewind = enqueueEmbedded(async () => {
           const current = await app.vault.read(evidence.target);
           await RRE.undoCompletionTransactions(app, evidence.target, current, tokens);
+          watch(evidence.target.path);
         });
         embeddedCoordinator.actionTail = rewind.catch(() => {});
         try { await rewind; } catch (error) { new Notice(error.message); throw error; }
       },
+    };
+    let view = RRE.renderSession(sessionHost, options);
+    onTaskRefresh(evidence.target.path, content => {
+      const lines = content.split(/\r?\n/);
+      options.content = content;
+      options.rootLines = evidences.map(item => lines.findIndex(line => line.trimEnd().endsWith("^" + item.blockId)));
+      options.rootLine = options.rootLines[0];
+      view.dispose();
+      view = RRE.renderSession(sessionHost, options);
     });
-    embeddedCoordinator.disposers.push(view.dispose);
+    embeddedCoordinator.disposers.push(() => view.dispose());
   };
-  // This picker edits only the chosen Actual occurrence. Plan links remain suggestions.
-  const addTaskPicker = async (card, entry, planned, routineKey, running) => {
-    const current = (await taskEvidences(entry.body)).filter(item => item.isTask);
+  // Both editors resolve their own target again when the user saves.
+  const addTaskPicker = async (card, entry, planned, routineKey, running, forPlan = false) => {
+    let current = forPlan ? [] : (await taskEvidences(entry.body)).filter(item => item.isTask);
     const row = card.createDiv({ cls: "sb-row" });
     const panel = card.createDiv({ cls: "sb-task-picker" });
-    panel.hidden = taskPickerKey !== entry.id && (current.length > 0 || closedTaskPickers.has(entry.id));
+    panel.hidden = forPlan || (taskPickerKey !== entry.id && (current.length > 0 || closedTaskPickers.has(entry.id)));
     let loaded = false;
     const open = async (remember = true) => {
       panel.hidden = false;
-      if (remember) taskPickerKey = entry.id;
-      closedTaskPickers.delete(entry.id);
+      if (!forPlan && remember) taskPickerKey = entry.id;
+      if (!forPlan) closedTaskPickers.delete(entry.id);
       if (loaded) return;
       loaded = true;
+      if (forPlan) current = (await taskEvidences(entry.body)).filter(item => item.isTask);
       panel.createEl("h4", { text: "Choose tasks for this block" });
       const selected = new Map();
       const keyFor = item => `${item.target.path}#${item.blockId || `line:${item.lineIndex}`}`;
@@ -399,7 +453,7 @@ try {
         }
       }
       panel.createEl("h5", { text: "Selected tasks" });
-      panel.createDiv({ cls: "sb-muted", text: "Add tasks while you work; your current task and timer continue. Pause the routine before removing existing tasks." });
+      if (!forPlan) panel.createDiv({ cls: "sb-muted", text: "Add tasks while you work; your current task and timer continue. Pause the routine before removing existing tasks." });
       panel.appendChild(chosen); redrawChosen();
       panel.createEl("h5", { text: "1. Select a note" });
       const noteHost = panel.createDiv();
@@ -444,7 +498,6 @@ try {
             }
             const full = node => node.selected !== false && node.children.every(full);
             const visit = node => {
-              if (node.selected === false) return;
               const containsProtectedRoot = running && RR.flatten(node.children).some(part => protectedRoots.has(part.line));
               if (full(node) && !containsProtectedRoot) { const item = toItem(node); selected.set(keyFor(item), item); }
               else node.children.forEach(visit);
@@ -456,7 +509,7 @@ try {
             results.empty();
             RRE.renderSelection(results, {
               app, state, tasks: trees, render: renderTree, onChange: syncSelection,
-              allowReorder: false,
+              allowReorder: false, independentSelection: true,
               locked: node => running && RR.flatten([node]).some(part => protectedLines.has(part.line)),
               onReset: () => {
                 nodes.forEach(node => { node.selected = initialFlags.get(node.line); });
@@ -465,7 +518,7 @@ try {
           };
           refreshTreeSelection = () => {
             const covered = coveredLines(selected.values());
-            nodes.forEach(node => { node.selected = node.children.length > 0 || covered.has(node.line); });
+            nodes.forEach(node => { node.selected = covered.has(node.line); });
             renderTree();
           };
           refreshTreeSelection();
@@ -484,11 +537,17 @@ try {
         try {
           if (dailyPath !== pickerPath) throw new Error("The selected daily note changed");
           let before = await app.vault.read(file);
-          const active = SB.actualState(before);
-          if (![...active.mainChain, ...active.contexts].some(item => item.id === entry.id)) throw new Error("This block is no longer active.");
-          const previousEvidence = (await taskEvidences(active.section.entries.find(item => item.id === entry.id).body)).filter(item => item.isTask);
+          const lookup = text => forPlan
+            ? SB.parseSection(text, "Plan").entries.find(item => !item.superseded && item.id === entry.id)
+            : SB.activeOccurrences(text).find(item => item.id === entry.id);
+          const checkEntry = text => {
+            const fresh = lookup(text);
+            if (!fresh || fresh.body !== entry.body) throw new Error("This block changed. Reopen the task picker.");
+            return fresh;
+          };
+          const previousEvidence = (await taskEvidences(checkEntry(before).body)).filter(item => item.isTask);
           const additive = previousEvidence.every(item => selected.has(keyFor(item)));
-          if (!additive && Object.entries(embeddedRuns.states).some(([key, value]) =>
+          if (!forPlan && !additive && Object.entries(embeddedRuns.states).some(([key, value]) =>
             (key === routineKey || key.startsWith(`${routineKey}::`)) && RRE.runningSession(value)))
             throw new Error("Pause the routine timer before removing existing tasks.");
           const links = [], linkKeys = [];
@@ -510,12 +569,18 @@ try {
             linkKeys.push(`${path}#${id}`);
           }
           for (const source of sources.values()) {
-            const after = source.lines.join("\n");
-            if (after !== source.before) await app.vault.modify(source.target, after);
+            const after = source.lines.join(source.before.includes("\r\n") ? "\r\n" : "\n");
+            if (after === source.before) continue;
+            const checkSource = current => {
+              if (current !== source.before) throw new Error("A task note changed. Reopen the picker.");
+              return after;
+            };
+            if (app.vault.process) await app.vault.process(source.target, checkSource);
+            else await app.vault.modify(source.target, checkSource(await app.vault.read(source.target)));
+            watch(source.target.path);
           }
           before = await app.vault.read(file);
-          const fresh = SB.actualState(before).section.entries.find(item => item.id === entry.id);
-          if (!fresh) throw new Error("This block no longer exists.");
+          const fresh = checkEntry(before);
           // Keep plain block links and the description; replace checkbox links only.
           const evidence = await taskEvidences(fresh.body);
           let i = 0;
@@ -529,7 +594,7 @@ try {
           lines[fresh.line] = SB.replaceEntryBody(lines[fresh.line], fresh, body);
           const previousKeys = evidence.filter(item => item.isTask).map(keyFor).sort();
           const nextKeys = [...linkKeys].sort();
-          if (JSON.stringify(previousKeys) !== JSON.stringify(nextKeys)) {
+          if (!forPlan && JSON.stringify(previousKeys) !== JSON.stringify(nextKeys)) {
             if (additive) {
               const grouped = new Map();
               for (const item of links.flatMap(link => SB.taskLinks(link))) {
@@ -559,27 +624,36 @@ try {
               }
             }
           }
-          taskPickerKey = null;
-          closedTaskPickers.add(entry.id);
-          saveEmbeddedState();
-          await write(before, lines.join("\n"));
+          if (!forPlan) {
+            taskPickerKey = null;
+            closedTaskPickers.add(entry.id);
+            saveEmbeddedState();
+          }
+          const after = lines.join(before.includes("\r\n") ? "\r\n" : "\n");
+          if (after !== before) await write(before, after);
+          else panel.hidden = true;
         } catch (error) { new Notice(error.message); }
       })));
-      controls.appendChild(button("Cancel", () => { taskPickerKey = null; closedTaskPickers.add(entry.id); panel.hidden = true; }));
+      controls.appendChild(button("Cancel", () => {
+        if (!forPlan) { taskPickerKey = null; closedTaskPickers.add(entry.id); }
+        panel.hidden = true;
+      }));
     };
     row.appendChild(button("Choose tasks", open));
     if (!panel.hidden) await open(false);
   };
-  const completeTask = async (_dailyText, evidence) => {
-    if (!evidence.blockId || evidence.lineIndex < 0 || !/- \[ \]/.test(evidence.line)) return new Notice("Linked canonical task is not an incomplete checkbox");
+  const completeTask = (evidence, control) => enqueueEmbedded(async () => {
+    control.disabled = true;
     try {
       const current = await app.vault.read(evidence.target);
-      await RRE.completeTask(app, evidence.target, current, evidence.lineIndex);
-      await render();
-    } catch (error) { new Notice(`Task completion failed: ${error.message}`); }
-  };
+      const line = current.split(/\r?\n/).findIndex(value => value.trimEnd().endsWith("^" + evidence.blockId));
+      if (line < 0) throw new Error("The linked task no longer exists");
+      await RRE.completeTask(app, evidence.target, current, line);
+      await refreshTasks(evidence.target.path);
+    } catch (error) { control.disabled = false; new Notice(`Task completion failed: ${error.message}`); }
+  });
 
-  let timelinePosition = root.scheduleTimelinePosition ?? null;
+  let timelinePosition = null, restoreNowAfterAttach, timelineObserver;
   function renderTimeline({ text, openPicker, start, isActive, save, saveActualTime, endOccurrence, switchFrom, running, plannedFor }) {
     const plans = SB.planIntervals(text), actuals = SB.actualIntervals(text);
     const today = selectedDate === moment().format("YYYY-MM-DD");
@@ -611,8 +685,25 @@ try {
       el.style.height = Math.max(3, (end - start) * scale) + "px";
     };
     const label = (item, actual) => {
-      const timing = clock(item.start) + "–" + (item.end == null ? actual ? "active" : "?" : clock(item.end));
-      return timing + " " + item.entry.body + (categoryOf(item.entry) ? " · " + categoryOf(item.entry) : "");
+      const { start, end, entry } = item;
+      let timing = clock(start) + "–" + (end == null ? actual ? "active" : "?" : clock(end));
+      const until = end ?? (actual && today ? minuteNow() : null);
+      if (until != null) {
+        const spans = actual && entry.role === "context" ? SB.clockSpans(start, until) : [[start, until]];
+        const minutes = spans.reduce((sum, [from, to]) => sum + to - from, 0);
+        if (minutes >= 0) {
+          const hours = Math.floor(minutes / 60), rest = minutes % 60;
+          const duration = hours ? hours + "h" + (rest ? rest + "m" : "") : rest + "m";
+          timing += " (" + duration + ")";
+        }
+      }
+      const category = categoryOf(entry);
+      return timing + " " + entry.body + (category ? " · " + category : "");
+    };
+    const setBlockLabel = (box, title) => {
+      if (box.title === title) return;
+      box.title = title;
+      box.setAttribute("aria-label", title);
     };
     for (let hour = 0; hour < 24; hour++) {
       const tick = axis.createDiv({ cls: "sb-hour", text: clock(hour * 60) });
@@ -644,12 +735,11 @@ try {
       const caption = item.entry.body + (status ? " · " + status : "");
       if (box.firstChild?.nodeType === 3) box.firstChild.nodeValue = caption;
       else box.textContent = caption;
-      box.title = label(item, false) + (status ? " · " + status : "");
-      box.setAttribute("aria-label", box.title);
+      setBlockLabel(box, label(item, false) + (status ? " · " + status : ""));
       box.setAttribute("data-mismatch", String(!!status));
     }
     function layout(items, lane, actual) {
-      const columns = [], boxes = new Map(), growing = [];
+      const columns = [], boxes = new Map(), activeBoxes = [];
       let cluster = [], clusterEnd = -1, maxColumns = 1;
       const finishCluster = () => {
         maxColumns = Math.max(maxColumns, columns.length);
@@ -673,10 +763,9 @@ try {
         columns[col] = Math.max(end, start + 1);
         const box = lane.createEl("button", { cls: "sb-note" });
         box.textContent = item.entry.body;
-        box.title = label(item, actual);
-        box.setAttribute("aria-label", box.title);
+        if (actual) setBlockLabel(box, label(item, true));
         box.setAttribute("data-id", item.entry.id);
-        if (actual && item.end == null && end !== day) growing.push({ box, start });
+        if (actual && item.end == null) activeBoxes.push({ box, item, start, grows: end !== day });
         box.onclick = event => { if (event.detail === 0 || actual) inspect(item, actual); };
         box.oncontextmenu = event => {
           event.preventDefault(); event.stopPropagation();
@@ -693,10 +782,10 @@ try {
         cluster.push([box, col]); place(box, start, end);
       }
       finishCluster();
-      return { boxes, maxColumns, growing };
+      return { boxes, maxColumns, activeBoxes };
     }
     const { boxes: planBoxes, maxColumns: planColumns } = layout(plans, planNotes, false);
-    const { growing, maxColumns: actualColumns } = layout(actuals, actualLane, true);
+    const { activeBoxes, maxColumns: actualColumns } = layout(actuals, actualLane, true);
     view.style.setProperty("--sb-plan-width", planColumns + "fr");
     view.style.setProperty("--sb-actual-width", actualColumns + "fr");
     if (planColumns > 1 || actualColumns > 1) {
@@ -729,7 +818,7 @@ try {
       if (actual) await saveActualTime(item.entry, startTime, endTime);
       else await save([{ id: item.entry.id, start, end }]);
     }
-    function inspect(item, actual) {
+    async function inspect(item, actual) {
       detail.empty();
       detail.createEl("strong", { text: label(item, actual) });
       detail.appendChild(button("Edit time", () => editBlockTime(item, actual)));
@@ -751,7 +840,8 @@ try {
           await save([{ id: item.entry.id, start, end: start + end - item.start }]);
         }
       }, !today));
-
+      const pickerHost = detail.createDiv();
+      await addTaskPicker(pickerHost, item.entry, null, null, false, true);
     }
     let gesture = null;
     const minuteAt = event => Math.max(0, Math.min(day, Math.round((event.clientY - grid.getBoundingClientRect().top) / scale)));
@@ -788,7 +878,13 @@ try {
         g.overlay ??= planLane.createDiv({ cls: "sb-range-preview" });
         g.range = { start: low, end: high };
         place(g.overlay, low, high);
-        if (g.mode === "region") {
+        if (g.mode === "create") {
+          g.timeLabel ??= g.overlay.createSpan({ cls: "sb-create-time" });
+          g.timeLabel.textContent = clock(low) + "–" + clock(high);
+          const nearTop = at < g.origin || at === 0;
+          g.timeLabel.style.top = nearTop ? "0" : "";
+          g.timeLabel.style.bottom = nearTop ? "" : "0";
+        } else {
           selected = new Set(plans.filter(p => p.end != null && p.start >= low && p.end <= high).map(p => p.entry.id));
           paintSelection();
         }
@@ -847,7 +943,10 @@ try {
         previousMinute = now;
         line.style.top = now * scale + "px";
         for (const p of plans) markTiming(p, planBoxes.get(p.entry.id));
-        for (const { box, start } of growing) place(box, start, Math.max(start, now));
+        for (const { box, item, start, grows } of activeBoxes) {
+          if (grows) place(box, start, Math.max(start, now));
+          setBlockLabel(box, label(item, true));
+        }
       };
       tick();
       if (typeof window.setInterval === "function") {
@@ -856,15 +955,39 @@ try {
       }
       bar.appendChild(button("Go to now", () => position(minuteNow())));
     }
-    const focus = () => {
+    if (today) {
+      const restoreNowIfReset = () => {
+        if (view.clientHeight && view.scrollTop === 0) position(minuteNow());
+      };
+      let wasVisible = view.clientHeight > 0;
+      if (wasVisible) position(minuteNow());
+      // Obsidian can hide an inactive tab without detaching or rerendering it.
+      if (typeof window.ResizeObserver === "function") {
+        timelineObserver = new window.ResizeObserver(([entry], observer) => {
+          if (!view.isConnected) { observer.disconnect(); return; }
+          const visible = entry.contentRect.height > 0;
+          if (visible && !wasVisible) restoreNowIfReset();
+          wasVisible = visible;
+        });
+        timelineObserver.observe(view);
+      }
+      restoreNowAfterAttach = () => {
+        timelineObserver?.observe(view);
+        restoreNowIfReset();
+      };
+    } else {
       if (timelinePosition?.path === dailyPath) view.scrollTop = timelinePosition.top;
-      else position(today ? minuteNow() : plans[0]?.start ?? actuals[0]?.start ?? 720);
-    };
-    focus();
-    view.onscroll = () => { root.scheduleTimelinePosition = timelinePosition = { path: dailyPath, top: view.scrollTop }; };
+      else position(plans[0]?.start ?? actuals[0]?.start ?? 720);
+      view.onscroll = () => { timelinePosition = { path: dailyPath, top: view.scrollTop }; };
+    }
   }
 
   async function render() {
+    timelineObserver?.disconnect();
+    timelineObserver = restoreNowAfterAttach = null;
+    taskViews.clear();
+    updateRoutineControls.length = 0;
+    watch(dailyPath);
     embeddedCoordinator.disposers.splice(0).forEach(dispose => dispose());
     [...root.children].filter(x => x !== style).forEach(x => x.remove());
     const title = root.createEl("div", { cls: "sb-row" });
@@ -877,7 +1000,6 @@ try {
       dateInput.disabled = true;
       clearTimeout(embeddedCoordinator.saveTimer);
       selectedDate = value; switchSource = null; timelinePosition = null;
-      blockSelectorOpen = false;
       taskPickerKey = null;
       await writeEmbeddedState(embeddedStateSnapshot());
       await enqueueEmbedded(async () => { selectDailyNote(); await render(); });
@@ -912,6 +1034,21 @@ try {
     if (repaired.errors.length) { repaired.errors.forEach(message => root.createEl("div", { text: message, cls: "sb-error" })); return; }
     if (repaired.changed) { await write(text, repaired.text); new Notice(`Assigned ${repaired.assigned.length} Scheduled Block ID${repaired.assigned.length === 1 ? "" : "s"}`); return; }
     const plan = SB.parseSection(text, "Plan"), state = SB.actualState(text);
+    // Task edits can insert lines in the daily note, including recurring tasks.
+    // Compare the schedule entries and revision headings independently of their line numbers.
+    const scheduleRows = section => [
+      section.lines[section.start],
+      ...(section.revisions || []).map(revision => revision.heading),
+      ...section.entries.map(entry => [entry.revision, section.lines[entry.line]]),
+    ];
+    const signature = (plan, actual) => JSON.stringify([scheduleRows(plan), scheduleRows(actual)]);
+    const originalSchedule = signature(plan, state.section);
+    syncDailyText = current => {
+      if (current !== text && signature(SB.parseSection(current, "Plan"), SB.parseSection(current, "Actual")) !== originalSchedule)
+        return false;
+      text = current;
+      return true;
+    };
     const active = [...state.mainChain, ...state.contexts];
     const plannedFor = actual => {
       const slug = actualPlanSlug(actual);
@@ -934,6 +1071,15 @@ try {
         if (after !== current) await write(current, after);
       } catch (error) { new Notice(error.message); }
     });
+    const saveActualTime = (entry, edge, value, end) => mutate(current => {
+      const fresh = SB.actualState(current).section.entries.find(item => item.id === entry.id);
+      if (!fresh) throw new Error("This block no longer exists");
+      return SB.editActualTime(current, fresh.line, edge, value, end);
+    });
+    const editTime = async (entry, edge = "start") => {
+      const value = await utcPicker(edge === "end" ? entry.end : entry.start);
+      if (value) await saveActualTime(entry, edge, value);
+    };
     const save = (changes, addition) => mutate(current => SB.editPlan(current, changes, addition));
     const endOccurrence = e => mutate(current => {
       if (running(e)) throw new Error("Pause this block's routine timer first");
@@ -950,22 +1096,20 @@ try {
       return mutate(current => {
         if (source && running(source)) throw new Error("Pause this block's routine timer first");
         const next = SB.beginOccurrence(current, target.id ? { planId: target.id } : target, source?.id, new Date(), categoryOf);
-        blockSelectorOpen = false; switchSource = null;
+        switchSource = null;
         taskPickerKey = SB.activeOccurrences(next).at(-1)?.id;
         return next;
       });
     };
     let selector;
     const openSelector = source => {
-      blockSelectorOpen = true;
       if (switchSource !== (source?.id ?? null)) {
         switchSource = source?.id ?? null; scrollToSelector = true; return render();
       }
-      selector.hidden = false;
       selector.scrollIntoView?.({ block: "nearest", behavior: "smooth" });
     };
     renderTimeline({ text, openPicker: () => openSelector(null), start: e => activate(e), isActive, save,
-      saveActualTime: (entry, start, end) => mutate(current => SB.editActualTime(current, entry.line, "start", start, end)),
+      saveActualTime: (entry, start, end) => saveActualTime(entry, "start", start, end),
       endOccurrence, switchFrom: openSelector, running, plannedFor });
     const attachedRoutineKeys = new Set();
     if (state.mainChain.length || state.contexts.length) {
@@ -974,18 +1118,25 @@ try {
         const card = root.createEl("div", { cls: "sb-card sb-active" });
         const evidences = await taskEvidences(e.body);
         const row = card.createEl("div", { cls: "sb-row" }); onBlockMenu(addBodyLabel(row, e.body, evidences), e);
-        const time = row.createEl("button", { text: e.role === "context" ? `${e.start}-` : e.start }); time.onclick = () => editTime(text, e);
-        if (e.role === "context" && e.end) { const end = row.createEl("button", { text: e.end }); end.onclick = () => editTime(text, e, "end"); }
+        const time = row.createEl("button", { text: e.role === "context" ? `${e.start}-` : e.start }); time.onclick = () => editTime(e);
+        if (e.role === "context" && e.end) { const end = row.createEl("button", { text: e.end }); end.onclick = () => editTime(e, "end"); }
         const planned = plannedFor(e);
         const routineKey = planned?.id || e.id;
         attachedRoutineKeys.add(routineKey);
         Object.keys(embeddedRuns.states).filter(key => key.startsWith(`${routineKey}::`)).forEach(key => attachedRoutineKeys.add(key));
         const routineRunning = runningForRoutineKey(routineKey);
         if (categoryOf(e)) row.createSpan({ text: categoryOf(e) });
-        row.appendChild(button("Switch block", () => openSelector(e), routineRunning));
-        row.appendChild(button("Start alongside", () => openSelector(null)));
-        row.appendChild(button("End", () => endOccurrence(e), routineRunning));
-        if (routineRunning) card.createDiv({ cls: "sb-muted", text: "Pause the routine timer before switching or ending this scheduled block." });
+        const switchButton = button("Switch block", () => openSelector(e), routineRunning);
+        row.appendChild(switchButton);
+        const endButton = button("End", () => endOccurrence(e), routineRunning);
+        row.appendChild(endButton);
+        const pauseHint = card.createDiv({ cls: "sb-muted", text: "Pause the routine timer before switching or ending this scheduled block." });
+        const updateControls = () => {
+          switchButton.disabled = endButton.disabled = running(e);
+          pauseHint.hidden = !switchButton.disabled;
+        };
+        updateRoutineControls.push(updateControls);
+        updateControls();
         const progress = planned && SB.progressFor(planned, e, new Date());
         if (progress) { const bar = card.createDiv({ cls: "sb-progress" }); const fill = bar.createEl("i"); fill.style.width = `${progress.percent}%`; if (progress.overrun) card.createDiv({ text: `Overrun ${progress.overrun}m`, cls: "sb-error" }); }
         await addTaskPicker(card, e, planned, routineKey, routineRunning);
@@ -1016,15 +1167,14 @@ try {
           const late = minutes(e.end) - minutes(planned.end);
           if (late > 0) row.createEl("span", { text: `Ended ${late}m late`, cls: "sb-error" });
         }
-        const start = row.createEl("button", { text: e.start }); start.onclick = () => editTime(text, e, "start");
-        const end = row.createEl("button", { text: e.end }); end.onclick = () => editTime(text, e, "end");
+        const start = row.createEl("button", { text: e.start }); start.onclick = () => editTime(e, "start");
+        const end = row.createEl("button", { text: e.end }); end.onclick = () => editTime(e, "end");
       }
     }
     const source = active.find(e => e.id === switchSource);
     selector = root.createDiv({ cls: "sb-block-selector" });
-    selector.hidden = !!active.length && !blockSelectorOpen;
     selector.createEl("h3", { text: source ? "Switch from " + source.body : "Start a block" });
-    selector.appendChild(button("Cancel", () => { blockSelectorOpen = false; selector.hidden = true; }));
+    if (source) selector.appendChild(button("Cancel", () => openSelector(null)));
     selector.createEl("h4", { text: "Upcoming / active blocks" });
     if (plan.start < 0) selector.createEl("div", { text: "Add a ## Plan section to the selected note.", cls: "sb-muted" });
     if (plan.revision) selector.createEl("div", { text: `Using plan revision: ${plan.revision.heading}`, cls: "sb-muted" });
@@ -1042,10 +1192,17 @@ try {
         if (SB.shouldShowClassification(result.state, rawRegistry.settings?.["warning-level"]))
           row.createEl("span", { text: `${result.state}: ${evidence.label}`, cls: result.state === "conflict" ? "sb-error" : "sb-muted" });
         if (evidence.blockId) {
-          row.appendChild(button("Done", () => completeTask(text, evidence), evidence.completed || evidence.lineIndex < 0 || evidence.hasIncompleteDescendants));
+          const done = button("Done", () => completeTask(evidence, done), evidence.completed || !evidence.isTask || evidence.hasIncompleteDescendants);
+          row.appendChild(done);
+          if (evidence.target) onTaskRefresh(evidence.target.path, content => {
+            const at = content.split(/\r?\n/).findIndex(line => line.trimEnd().endsWith("^" + evidence.blockId));
+            const model = at >= 0 && RRE.model(content, at);
+            done.disabled = !model || model.root.checked || model.hasIncompleteDescendants;
+          });
         }
       }
       row.appendChild(button(source ? "Switch here" : isPast(e) ? "Start late" : "Start", () => activate(e, source), isActive(e) || !!source && running(source)));
+      await addTaskPicker(card, e, null, null, false, true);
       const scheduledProgress = e.role === "context" && e.end ? SB.progressFor(e, null, new Date()) : null;
       if (scheduledProgress) { const bar = card.createDiv({ cls: "sb-progress" }); const fill = bar.createEl("i"); fill.style.width = `${scheduledProgress.percent}%`; }
     };
@@ -1073,6 +1230,12 @@ try {
   }
   await writeEmbeddedState(embeddedStateSnapshot());
   await render();
+  container.scheduleRunnerMount = {
+    root, configKey,
+    current: () => [...dependencies].every(([path, value]) => stamp(path) === value),
+    restoreNowAfterAttach: () => restoreNowAfterAttach?.(),
+    disconnectTimelineObserver: () => timelineObserver?.disconnect(),
+  };
 } catch (error) {
   dv.el("div", error.stack || error.message, { cls: "sb-error" });
 }

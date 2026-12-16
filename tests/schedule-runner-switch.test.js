@@ -6,11 +6,11 @@ require('../routine-runner.js');
 const E = require('../routine-runner-embed.js');
 class Element {
   constructor(tag, options = {}) { this.tag = tag; this.children = []; this.events = {}; this.style = { setProperty() {} }; Object.assign(this, options, options.attr || {}); }
-  appendChild(child) { child.parent = this; this.children.push(child); return child; }
+  appendChild(child) { child.parent = this; child.parentNode = this; this.children.push(child); return child; }
   createEl(tag, options) { return this.appendChild(new Element(tag, options)); }
   createDiv(options) { return this.createEl('div', options); }
   createSpan(options) { return this.createEl('span', options); }
-  empty() { this.children = []; }
+  empty() { this.children.forEach(child => { child.parentNode = null; }); this.children = []; }
   addClass(value) { this.cls = [this.cls, value].filter(Boolean).join(' '); }
   setAttribute(name, value) { this[name] = value; }
   getAttribute(name) { return this[name] ?? null; }
@@ -18,6 +18,8 @@ class Element {
   setPointerCapture() {}
   releasePointerCapture() {}
   getBoundingClientRect() { return { top: 0 }; }
+  get clientHeight() { return this.layoutHeight ?? (this.cls === 'sb-time-scroll' ? 400 : 0); }
+  get isConnected() { return this.tag === 'root' || !!this.parentNode?.isConnected; }
   addEventListener(name, fn) { this.events[name] = fn; }
   focus() {}
   select() {}
@@ -41,26 +43,39 @@ const selectTask = (panel, label, enabled = true) => {
 };
 const notePath = '2026-09-29.md';
 const initial = '## Plan\n- 0900 Work ^p-work\n- 1000 Break ^p-break\n- 1100 Later ^p-later\n\n## Actual\n- 0900 Work ^a-work-1\n- 1000 Break ^a-break-1\n';
-async function setup(running = false, note = initial, extraFiles = [], sessions = null) {
+async function setup(running = false, note = initial, extraFiles = [], sessions = null, clock = Date) {
   const files = new Map([[notePath, note], ['Runner/cache/schedule-runner-state.yaml', JSON.stringify({ 'schedule-runner-state-version': 2, sessions: { 'p-break': { running } } })]]);
   for (const [path, text] of extraFiles) files.set(path, text);
   if (sessions) files.set('Runner/cache/schedule-runner-state.yaml', JSON.stringify({ 'schedule-runner-state-version': 2, sessions }));
   const root = new Element('root'), body = new Element('body'), notices = [], routineOptions = [], reads = [];
+  const versions = new Map();
   const app = { metadataCache: { getFileCache: () => ({}), getFirstLinkpathDest: path => files.has(path) ? { path } : null }, internalPlugins: { plugins: {} }, vault: {
     getMarkdownFiles: () => [...files.keys()].filter(path => path.endsWith('.md')).map(path => ({ path })),
-    getAbstractFileByPath: path => files.has(path) ? { path } : null,
-    read: async file => { reads.push(file.path); return files.get(file.path); }, modify: async (file, text) => files.set(file.path, text),
+    getAbstractFileByPath: path => files.has(path) ? { path, stat: { mtime: versions.get(path) ?? 0 } } : null,
+    read: async file => { reads.push(file.path); return files.get(file.path); }, modify: async (file, text) => { files.set(file.path, text); versions.set(file.path, (versions.get(file.path) ?? 0) + 1); },
     create: async (path, text) => { files.set(path, text); return { path }; }, adapter: { read: async () => '' },
   } };
-  await vm.runInNewContext(fs.readFileSync(require.resolve('../schedule-runner-ui.js'), 'utf8'), {
+  const observers = new Map();
+  const window = { ResizeObserver: class {
+    constructor(callback) { this.callback = callback; }
+    observe(target) { this.target = target; observers.set(target, this); }
+    disconnect() { observers.delete(this.target); }
+  } };
+  const resize = (target, height) => {
+    target.layoutHeight = height;
+    const observer = observers.get(target);
+    observer?.callback([{ contentRect: { height } }], observer);
+  };
+  const run = () => vm.runInNewContext(fs.readFileSync(require.resolve('../schedule-runner-ui.js'), 'utf8'), {
     __scheduleRunnerEntry: { dv: { current: () => ({ file: { folder: 'Runner' } }), container: root, el: (_, text) => { throw new Error(text); } }, app,
       moment: Object.assign((value = '2026-09-29') => ({ format: () => value, isValid: () => true }),
         { utc: (value = '2026-09-29') => ({ format: () => value, isValid: () => true }) }),
       Notice: class { constructor(message) { notices.push(message); } }, config: { registry: { version: 1, projects: {} } } },
     ScheduleRunner: S, RoutineRunner: require('../routine-runner.js'), RoutineRunnerEmbed: { ...E, model: E.model, createRunState: E.createRunState, renderPurgeCacheButton() {}, renderSession(_host, options) { routineOptions.push(options); return { dispose() {} }; }, installStyles() {}, serializeSession: x => x, deserializeSession: x => x, runningSession: x => !!x?.running },
-    document: { body, createElement: tag => new Element(tag) }, window: {}, setTimeout, clearTimeout,
+    document: { body, createElement: tag => new Element(tag) }, window, Date: clock, setTimeout, clearTimeout,
   });
-  return { root, body, files, notices, routineOptions, reads };
+  await run();
+  return { root, body, files, notices, routineOptions, reads, resize, rerun: async () => { root.empty(); await run(); } };
 }
 (async () => {
   // Both hosts use this picker: Today must resolve configured daily-note paths
@@ -120,22 +135,50 @@ async function setup(running = false, note = initial, extraFiles = [], sessions 
   assert.equal(gestures.style.width, '50%');
   assert.notEqual(morning.style.left, gestures.style.left);
   assert(morning.title.endsWith(' · p') && gestures.title.endsWith(' · p'));
+  assert.match(morning.title, /20:00–04:49 \(8h49m\)/);
+  assert.equal(evening.title, morning.title);
   assert(S.validateActualIntervals(overnightNote).ok);
   assert(!find(overnight.root, e => e['aria-label'] === 'Intentional category'));
+
+  const midday = class extends Date {
+    constructor(...args) { super(...(args.length ? args : ['2026-09-29T12:00:00Z'])); }
+  };
+  const refreshed = await setup(false, initial, [], null, midday);
+  const timeScroll = () => find(refreshed.root, e => e.cls === 'sb-time-scroll');
+  const centered = 12 * 60 * 2 - timeScroll().clientHeight / 2;
+  assert.equal(timeScroll().scrollTop, centered);
+  assert.match(find(refreshed.root, e => e['data-id'] === 'a-break-1').title, /10:00–active \(2h\)/);
+  timeScroll().scrollTop = 100;
+  timeScroll().onscroll?.();
+  await byLabel(refreshed.root, 'Refresh').onclick();
+  assert.equal(timeScroll().scrollTop, centered, 'Refresh brings the now line back into view');
+  const reusedView = timeScroll();
+  reusedView.scrollTop = 0;
+  await refreshed.rerun();
+  assert.strictEqual(timeScroll(), reusedView);
+  assert.equal(reusedView.scrollTop, centered, 'Reattaching a view restores now if the scroll position reset');
+  refreshed.resize(reusedView, 0);
+  reusedView.scrollTop = 0;
+  refreshed.resize(reusedView, 400);
+  assert.equal(reusedView.scrollTop, centered, 'Showing the tab again restores now after a scroll reset');
+  reusedView.scrollTop = 100;
+  refreshed.resize(reusedView, 350);
+  assert.equal(reusedView.scrollTop, 100, 'Resizing a visible tab preserves manual scrolling');
 
   // Exercise pointer gestures through the same event handlers installed in Dataview.
   const timelineText = '## Plan\n- 0800-0810 Old ^p-old\n### Current\n- 0900-0920 A ^p-a\n- 0930-0940 B ^p-b\n## Actual\n- 0900-0905 Observed ^a-observed\n';
   const timeline = await setup(false, timelineText);
   const planLane = () => find(timeline.root, e => typeof e.onpointerdown === 'function');
   const planBox = id => find(planLane(), e => e['data-id'] === id);
+  const pointer = (target, minute) => ({ target, pointerId: 1, button: 0, clientY: minute * 2, preventDefault() {} });
   const drag = async (target, from, to) => {
     const lane = planLane();
-    const event = minute => ({ target, pointerId: 1, button: 0, clientY: minute * 2, preventDefault() {} });
-    lane.onpointerdown(event(from)); lane.onpointermove(event(to));
-    await lane.onpointerup(event(to));
+    lane.onpointerdown(pointer(target, from)); lane.onpointermove(pointer(target, to));
+    await lane.onpointerup(pointer(target, to));
   };
   assert(!planBox('p-old'));
   assert.equal(planBox('p-a').style.top, '1080px', '09:00 is 540 minutes below midnight');
+  assert.match(planBox('p-a').title, /09:00–09:20 \(20m\)/);
   assert.equal(planBox('p-b').style.top, '1140px', '09:30 appears below 09:00');
   await byLabel(timeline.root, 'Select region').onclick();
   await drag(planLane(), 535, 585);
@@ -154,8 +197,16 @@ async function setup(running = false, note = initial, extraFiles = [], sessions 
   await byLabel(rangeDialog, 'Save').onclick();
   await edit;
   assert.deepEqual(spans(), [[542,565],[570,580]]);
-  const strip = find(planLane(), e => e.cls === 'sb-create-strip');
-  const creating = drag(strip, 559, 541);
+  const lane = planLane();
+  const strip = find(lane, e => e.cls === 'sb-create-strip');
+  const timeLabel = () => find(lane, e => e.cls === 'sb-create-time');
+  lane.onpointerdown(pointer(strip, 559));
+  lane.onpointermove(pointer(strip, 569));
+  assert.equal(timeLabel().textContent, '09:20–09:30');
+  lane.onpointermove(pointer(strip, 541));
+  assert.equal(timeLabel().textContent, '09:02–09:20');
+  const creating = lane.onpointerup(pointer(strip, 541));
+  assert(!timeLabel());
   const dialog = timeline.body.children.at(-1);
   find(dialog, e => e.tag === 'input').value = 'Call';
   await byLabel(dialog, 'Save').onclick();
@@ -189,20 +240,25 @@ async function setup(running = false, note = initial, extraFiles = [], sessions 
   assert(!byLabel(root, 'Pause'));
   assert(byLabel(root, 'End'));
   assert(byLabel(root, 'Restart'));
-  assert(byLabel(root, 'Select time block'), 'The timeline always offers the full picker');
+  assert(byLabel(root, 'Select time block'), 'The timeline links to the block picker');
+  const blockSelector = () => find(root, x => x.cls === 'sb-block-selector');
+  assert.strictEqual(blockSelector().parent.children.at(-1), blockSelector());
+  assert(!blockSelector().hidden && find(blockSelector(), x => x.text === 'Start a block'));
+  assert(!byLabel(root, 'Start alongside'));
   assert.equal(byLabel(root, 'Switch block').disabled, false, 'Switch is available when the routine timer is paused');
   await byLabel(root, 'Switch block').onclick();
   assert.equal(files.get(notePath), initial, 'Opening chooser must not end current block');
-  const selector = find(root, x => x.cls === 'sb-block-selector');
-  assert.equal(selector.hidden, false);
+  const selector = blockSelector();
+  assert(!selector.hidden && find(selector, x => x.text === 'Switch from Break'));
   assert.equal(body.children.length, 0, 'Block selection must not open a popup');
   assert(find(selector, x => x.text === 'Ended blocks'));
   assert(byLabel(selector, 'Restart'));
   await byLabel(selector, 'Cancel').onclick();
-  assert.equal(selector.hidden, true);
+  assert(!blockSelector().hidden && find(blockSelector(), x => x.text === 'Start a block'));
+  assert(!byLabel(blockSelector(), 'Cancel'));
   assert.equal(files.get(notePath), initial);
   await byLabel(root, 'Switch block').onclick();
-  await byLabel(selector, 'Restart').onclick();
+  await byLabel(blockSelector(), 'Restart').onclick();
   assert.equal(S.activeOccurrences(files.get(notePath)).at(-1).id, 'a-work-2');
   assert.doesNotMatch(files.get(notePath), /scheduled-block-paused| — /);
   await byLabel(root, 'Undo').onclick();
@@ -210,7 +266,6 @@ async function setup(running = false, note = initial, extraFiles = [], sessions 
   const guarded = await setup(true);
   assert.equal(byLabel(guarded.root, 'Switch block').disabled, true, 'Pause the routine timer before opening Switch block');
   assert(find(guarded.root, x => x.text === 'Pause the routine timer before switching or ending this scheduled block.'));
-  await byLabel(guarded.root, 'Start alongside').onclick();
   assert.equal(byLabel(guarded.root, 'Start new block').disabled, false);
   find(guarded.root, x => x.placeholder === 'Block description').value = 'Call a friend';
   await byLabel(guarded.root, 'Start new block').onclick();
@@ -227,7 +282,6 @@ async function setup(running = false, note = initial, extraFiles = [], sessions 
   assert.doesNotMatch(unplanned.files.get(notePath), /scheduled-block-paused| — /);
   await byLabel(unplanned.root, 'Undo').onclick();
   assert.equal(unplanned.files.get(notePath), initial);
-  await byLabel(unplanned.root, 'Start alongside').onclick();
   find(unplanned.root, x => x.placeholder === 'Block description').value = 'Coworking';
   await byLabel(unplanned.root, 'Start new block').onclick();
   const withContext = S.actualState(unplanned.files.get(notePath));
@@ -250,6 +304,47 @@ async function setup(running = false, note = initial, extraFiles = [], sessions 
   const idle = await setup(false, initial.split('## Actual')[0]);
   assert(byLabel(idle.root, 'Select time block'), 'Idle runner retains its selector entry point');
   assert(!byLabel(idle.root, 'Switch block'));
+
+  const editablePlan = '## Plan\n- 0800 Old ^p-focus\n### Latest\n- 0900-0930 Focus ^p-focus\n';
+  const prepared = await setup(false, editablePlan, [['Tasks.md', '- [ ] Reporting ^reporting\n  - [ ] Prepare report\n  - [ ] Publish report ^publish']]);
+  const plannedBox = find(prepared.root, e => e['data-id'] === 'p-focus');
+  plannedBox.onclick({ detail: 0 });
+  const timelineHost = find(prepared.root, e => e.cls === 'sb-timeline');
+  await byLabel(timelineHost, 'Choose tasks').onclick();
+  const planPicker = find(timelineHost, e => e.cls === 'sb-task-picker');
+  await chooseNote(planPicker, 'Tasks.md');
+  const parentToggle = find(treeRow(planPicker, 'Reporting'), e => e.cls === 'rr-enable-switch');
+  assert.equal(parentToggle.checked, false);
+  const planSearch = taskSearch(planPicker);
+  planSearch.value = 'Prepare report'; planSearch.events.input();
+  const leafToggle = find(treeRow(planPicker, 'Prepare report'), e => e.cls === 'rr-enable-switch');
+  assert.equal(leafToggle.checked, false);
+  assert.equal(leafToggle.disabled, false);
+  selectTask(planPicker, 'Prepare report');
+  await byLabel(planPicker, 'Use selected tasks').onclick();
+  const savedPlan = prepared.files.get(notePath);
+  assert(savedPlan.startsWith(editablePlan.split('###')[0]));
+  assert.match(savedPlan, /### Latest\n- 0900-0930 Focus \[\[Tasks.md#\^task-/);
+  assert.equal(S.activeOccurrences(savedPlan).length, 0);
+  const retainedTimeline = find(prepared.root, e => e.cls === 'sb-timeline');
+  await byLabel(prepared.root, 'Done').onclick();
+  assert.match(prepared.files.get('Tasks.md'), /- \[x\] Prepare report/);
+  assert(byLabel(prepared.root, 'Done').disabled);
+  await prepared.rerun();
+  assert.strictEqual(find(prepared.root, e => e.cls === 'sb-timeline'), retainedTimeline);
+  assert.deepEqual(prepared.notices, []);
+
+  const activeTasks = await setup(false,
+    '- [ ] First ^first\n## Plan\n- 0900 Focus [[#^first]] ^p-focus\n## Actual\n- 0900- Focus [[#^first]] ^a-focus-1\n');
+  const activeTimeline = find(activeTasks.root, e => e.cls === 'sb-timeline');
+  const session = activeTasks.routineOptions.at(-1);
+  await session.onComplete(0, { elapsedMs: 1000 });
+  await session.onRefresh();
+  assert.match(activeTasks.files.get(notePath), /- \[x\] First/);
+  assert.strictEqual(find(activeTasks.root, e => e.cls === 'sb-timeline'), activeTimeline);
+  assert.match(activeTasks.routineOptions.at(-1).content, /- \[x\] First/);
+  await activeTasks.rerun();
+  assert.strictEqual(find(activeTasks.root, e => e.cls === 'sb-timeline'), activeTimeline);
 
   // A planned block offers its linked tasks, and search can replace them without editing Plan.
   const plannedNote = '- [ ] Suggested ^suggested\n## Plan\n- 0900 Focus [[#^suggested]] ^p-focus\n';
@@ -399,6 +494,9 @@ async function setup(running = false, note = initial, extraFiles = [], sessions 
   contextCard = find(context.root, x => x.cls === 'sb-card sb-active' && find(x, y => y.tag === 'strong' && y.text?.startsWith('Cowork')));
   assert(byLabel(contextCard, 'End').disabled, 'Pause a context routine before ending the context');
   assert.equal(byLabel(contextCard, 'Choose tasks').disabled, false, 'A running context can add tasks');
+  contextRoutine.state.running = false;
+  await contextRoutine.onRefresh();
+  assert.equal(byLabel(contextCard, 'End').disabled, false, 'Pausing re-enables End on the same card');
   assert.deepEqual(context.notices, []);
 
   // Newly entered contexts also accept task selection from a note.
