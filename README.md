@@ -73,9 +73,16 @@ To suggest a task in advance, link to a checkbox's Obsidian block ID:
 - 0900 w [[Tasks#^morning-routine]]
 ```
 
+To run tasks at the same time as a block's own tasks, such as pomodoro timers, link them to an overlapping context. The block and the context each have their own routine:
+
+```md
+- 0900 w [[Tasks#^morning-routine]]
+- 0900-1100 pom [[Pomodoro#^pom-set]]
+```
+
 Selected tasks appear with **Start routine** and the same task selection and execution controls as Routine Runner. Tasks from different notes have separate routine controls. Use **Choose tasks** to add tasks while working: the current task, timer, counts, and history continue, and additional tasks from the same note join the routine's queue. Pause running routines before removing existing tasks; removing tasks resets that block's routine selection.
 
-Selections are saved as links on the current `## Actual` entry, leaving the plan's suggestions unchanged. Tasks without block IDs receive IDs when selected. The runner also adds missing schedule block IDs automatically; keep existing IDs when editing your plan.
+Selections are saved as links on the current `## Actual` entry, leaving the plan's suggestions unchanged. Tasks without block IDs receive IDs when selected. Tasks in the Daily Note itself are linked as `[[#^morning]]`; tasks in other notes are aliased to their ID, as in `[[Tasks#^morning|^morning]]`, so all links look alike. The runner also adds missing schedule block IDs automatically; keep existing IDs when editing your plan.
 
 To replan, add a `###` heading inside `## Plan` and write the replacement plan beneath it. Only the last revision is offered for starting; earlier plans and Actual records remain.
 
@@ -103,5 +110,4 @@ Task completion timestamps use your device's local timezone. Schedule block cloc
 
 ## TODO
 
-- [ ] w blocks both pomodoro and assigned tasks
 - [ ] Leave completed, manually entered Actual intervals alone unless they need IDs for runner controls or saved routines.

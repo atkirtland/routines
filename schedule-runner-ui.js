@@ -458,7 +458,7 @@ try {
           if (!additive && Object.entries(embeddedRuns.states).some(([key, value]) =>
             (key === routineKey || key.startsWith(`${routineKey}::`)) && RRE.runningSession(value)))
             throw new Error("Pause the routine timer before removing existing tasks.");
-          const links = [];
+          const links = [], linkKeys = [];
           // Recheck every source before writing; unlinked tasks get stable block IDs.
           const sources = new Map();
           for (const item of selected.values()) {
@@ -471,7 +471,10 @@ try {
               throw new Error("A selected task changed. Remove it and search again.");
             const id = item.blockId || SB.randomBlockId("task", source.lines.join("\n"));
             if (!item.blockId) source.lines[index] += ` ^${id}`;
-            links.push(`[[${path}#^${id}]]`);
+            // Same-note links use Obsidian's [[#^id]] shorthand; other notes get
+            // a ^id alias so every task link reads the same in the note.
+            links.push(path === file.path ? `[[#^${id}]]` : `[[${path}#^${id}|^${id}]]`);
+            linkKeys.push(`${path}#${id}`);
           }
           for (const source of sources.values()) {
             const after = source.lines.join("\n");
@@ -497,10 +500,7 @@ try {
           const bodyStart = original.lastIndexOf(fresh.body, bodyEnd - 1);
           lines[fresh.line] = original.slice(0, bodyStart) + body + original.slice(bodyStart + fresh.body.length);
           const previousKeys = evidence.filter(item => item.isTask).map(keyFor).sort();
-          const nextKeys = links.map(link => {
-            const item = SB.taskLink(link);
-            return `${item.path}#${item.blockId}`;
-          }).sort();
+          const nextKeys = [...linkKeys].sort();
           if (JSON.stringify(previousKeys) !== JSON.stringify(nextKeys)) {
             if (additive) {
               const grouped = new Map();
