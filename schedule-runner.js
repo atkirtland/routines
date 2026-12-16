@@ -639,6 +639,13 @@
     const state = actualState(text);
     return [...state.mainChain, ...state.contexts];
   }
+  function planForOccurrence(section, entry) {
+    const planSlug = entry.id?.match(/^a-(.+)-\d+$/)?.[1];
+    if (!planSlug) return null;
+    const matches = section.entries.filter(e => e.id && slug(e.id) === planSlug && e.role !== "boundary");
+    return matches.find(e => !e.superseded) || matches.at(-1) || null;
+  }
+  const occurrenceRoot = id => id?.replace(/-c\d+$/, "");
   function finishOccurrence(text, id, now = new Date()) {
     const entry = activeOccurrences(text).find(e => e.id === id);
     if (!entry) throw new Error("This occurrence is no longer active");
@@ -659,31 +666,65 @@
   }
   function beginOccurrence(text, target, sourceId = null, now = new Date(), categoryOf = entry => entry.category) {
     let plan = null;
+    let origin = null;
     if (target.planId) {
       plan = parseSection(text, "Plan").entries.find(e => e.id === target.planId && !e.superseded && e.role !== "boundary");
       if (!plan) throw new Error("This block is no longer in the current plan");
+    } else if (target.actualId) {
+      origin = parseSection(text, "Actual").entries.find(e => e.id === target.actualId && e.role !== "boundary");
+      if (!origin) throw new Error("This occurrence no longer exists");
+      plan = planForOccurrence(parseSection(text, "Plan"), origin);
     }
-    const body = (plan?.body ?? target.body ?? "").trim();
+    const entry = origin ?? plan ?? target;
+    const body = (entry.body ?? "").trim();
     if (!body || /[\r\n]/.test(body)) throw new Error("Enter a single-line block description");
-    const category = categoryOf(plan ?? target);
+    const category = categoryOf(entry);
     const active = activeOccurrences(text);
     if (plan && active.some(e => e.id?.match(/^a-(.+)-\d+$/)?.[1] === slug(plan.id))) throw new Error("This block is already active");
+    if (origin && !plan && active.some(e => occurrenceRoot(e.id) === occurrenceRoot(origin.id))) throw new Error("This block is already active");
     if (category && active.some(e => categoryOf(e) && categoryOf(e) !== category && e.id !== sourceId)) throw new Error("End the active intentional category before starting this one");
     const base = sourceId ? finishOccurrence(text, sourceId, now) : text;
-    const id = plan ? "a-" + slug(plan.id) + "-" + nextOccurrence(text, plan.id) : randomBlockId("a", text);
-    return appendActual(base, "- " + hhmm(now) + "- " + body + categoryMarker((plan ?? target).category === category ? category : null) + " ^" + id);
+    let id;
+    if (plan) {
+      id = "a-" + slug(plan.id) + "-" + nextOccurrence(base, plan.id);
+    } else if (origin) {
+      const prefix = occurrenceRoot(origin.id) + "-c";
+      const used = new Set(allBlockIds(base).map(block => block.id));
+      let number = 2;
+      while (used.has(prefix + number)) number++;
+      id = prefix + number;
+    } else {
+      id = randomBlockId("a", base);
+    }
+    return appendActual(base, "- " + hhmm(now) + "- " + body + categoryMarker(entry.category === category ? category : null) + " ^" + id);
   }
   function clockSpans(start, end) {
     if (end == null || end >= start) return [[start, end]];
     return end === 0 ? [[start, 1440]] : [[0, end], [start, 1440]];
   }
+  const actualSpans = ({ entry, start, end }) => entry.role === "context" ? clockSpans(start, end) : [[start, end]];
+  const actualOverlap = (first, second) => actualSpans(first).some(([a, b]) =>
+    actualSpans(second).some(([c, d]) => a < (d ?? Infinity) && c < (b ?? Infinity)));
+  function recordOccurrence(text, { body, start, end }, categoryOf = entry => entry.category) {
+    body = body.trim();
+    if (!body || /[\r\n]/.test(body)) throw new Error("Enter a single-line block description");
+    const id = randomBlockId("a", text);
+    const result = appendActual(text, `- ${rangeText(start, end)} ${body} ^${id}`);
+    const intervals = actualIntervals(result);
+    const recorded = intervals.pop();
+    const category = categoryOf(recorded.entry);
+    if (category && intervals.some(other => {
+      const prior = categoryOf(other.entry);
+      return prior && prior !== category && actualOverlap(recorded, other);
+    })) throw new Error("Intentional category intervals overlap");
+    return result;
+  }
   function validateActualIntervals(text) {
     const intervals = actualIntervals(text), errors = [];
-    const spans = i => i.entry.role === "context" ? clockSpans(i.start, i.end) : [[i.start, i.end]];
     const categories = intervals.filter(i => i.entry.category);
     for (const [index, item] of categories.entries()) {
       if (categories.slice(0, index).some(other => other.entry.category !== item.entry.category &&
-        spans(other).some(([a, b]) => spans(item).some(([c, d]) => a < (d ?? Infinity) && c < (b ?? Infinity)))))
+        actualOverlap(item, other)))
         errors.push("Intentional category intervals overlap");
     }
     for (const interval of intervals) {
@@ -691,7 +732,7 @@
       if (entry.role !== "context" && end != null && end < start) errors.push(`'${entry.body || entry.id}' ends before it starts`);
       if (!entry.parent) continue;
       const parent = intervals.find(x => x.entry === entry.parent);
-      if (parent && !spans(interval).every(([a, b]) => spans(parent).some(([c, d]) =>
+      if (parent && !actualSpans(interval).every(([a, b]) => actualSpans(parent).some(([c, d]) =>
         a >= c && (d == null || (a <= d && (b == null || b <= d))))))
         errors.push(`'${entry.body || entry.id}' falls outside its parent interval`);
     }
@@ -733,7 +774,7 @@
   }
   function resolveTaskClassification(taskText, pageProject) { return inlineClassifications(taskText) || pageProject || true; }
 
-  return { clockSpans, replaceEntryBody, planIntervals, editPlan, activeOccurrences, beginOccurrence, finishOccurrence, clockMinute, timeMinutes, slug, parseRegistryYaml, tokenize, parseExpression, validateRegistry, classify, formatExpression, shouldShowClassification, parseSection, planEntry, allBlockIds, randomBlockId, ensurePlanIds, ensureActualIds,
+  return { clockSpans, replaceEntryBody, planIntervals, editPlan, activeOccurrences, planForOccurrence, occurrenceRoot, beginOccurrence, recordOccurrence, finishOccurrence, clockMinute, timeMinutes, slug, parseRegistryYaml, tokenize, parseExpression, validateRegistry, classify, formatExpression, shouldShowClassification, parseSection, planEntry, allBlockIds, randomBlockId, ensurePlanIds, ensureActualIds,
     actualState, actualIntervals, validateActualIntervals, startBlock, switchBlock, switchDepth, endBlock, completedPlanSlugs, taskLinks, taskLink, taskBlockIds, taskBlockId, doneTaskActuals, editActualTime, blockBodyParts, blockBody, editActualBody, progressFor, scopeToken, inheritedRequirement,
     replaceIfUnchanged, inlineClassifications, resolveTaskClassification, hhmm, ensureActual, appendActual };
 });

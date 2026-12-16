@@ -55,12 +55,17 @@ async function setup(running = false, note = initial, extraFiles = [], sessions 
     read: async file => { reads.push(file.path); return files.get(file.path); }, modify: async (file, text) => { files.set(file.path, text); versions.set(file.path, (versions.get(file.path) ?? 0) + 1); },
     create: async (path, text) => { files.set(path, text); return { path }; }, adapter: { read: async () => '' },
   } };
-  const observers = new Map();
-  const window = { ResizeObserver: class {
-    constructor(callback) { this.callback = callback; }
-    observe(target) { this.target = target; observers.set(target, this); }
-    disconnect() { observers.delete(this.target); }
-  } };
+  const observers = new Map(), timers = new Map();
+  let nextTimer = 0;
+  const window = {
+    setInterval(callback, delay) { timers.set(++nextTimer, { callback, delay }); return nextTimer; },
+    clearInterval(id) { timers.delete(id); },
+    ResizeObserver: class {
+      constructor(callback) { this.callback = callback; }
+      observe(target) { this.target = target; observers.set(target, this); }
+      disconnect() { observers.delete(this.target); }
+    },
+  };
   const resize = (target, height) => {
     target.layoutHeight = height;
     const observer = observers.get(target);
@@ -68,14 +73,16 @@ async function setup(running = false, note = initial, extraFiles = [], sessions 
   };
   const run = () => vm.runInNewContext(fs.readFileSync(require.resolve('../schedule-runner-ui.js'), 'utf8'), {
     __scheduleRunnerEntry: { dv: { current: () => ({ file: { folder: 'Runner' } }), container: root, el: (_, text) => { throw new Error(text); } }, app,
-      moment: Object.assign((value = '2026-09-29') => ({ format: () => value, isValid: () => true }),
+      moment: Object.assign((value = clock.localDate ?? '2026-09-29') => ({ format: () => value, isValid: () => true }),
         { utc: (value = '2026-09-29') => ({ format: () => value, isValid: () => true }) }),
       Notice: class { constructor(message) { notices.push(message); } }, config: { registry: { version: 1, projects: {} } } },
     ScheduleRunner: S, RoutineRunner: require('../routine-runner.js'), RoutineRunnerEmbed: { ...E, model: E.model, createRunState: E.createRunState, renderPurgeCacheButton() {}, renderSession(_host, options) { routineOptions.push(options); return { dispose() {} }; }, installStyles() {}, serializeSession: x => x, deserializeSession: x => x, runningSession: x => !!x?.running },
     document: { body, createElement: tag => new Element(tag) }, window, Date: clock, setTimeout, clearTimeout,
   });
   await run();
-  return { root, body, files, notices, routineOptions, reads, resize, rerun: async () => { root.empty(); await run(); } };
+  const tick = () => [...timers.values()].forEach(({ callback }) => callback());
+  return { root, body, files, notices, routineOptions, reads, resize, timers, tick,
+    rerun: async () => { root.empty(); await run(); } };
 }
 (async () => {
   // Both hosts use this picker: Today must resolve configured daily-note paths
@@ -140,8 +147,9 @@ async function setup(running = false, note = initial, extraFiles = [], sessions 
   assert(S.validateActualIntervals(overnightNote).ok);
   assert(!find(overnight.root, e => e['aria-label'] === 'Intentional category'));
 
+  let time = '2026-09-29T12:00:00Z';
   const midday = class extends Date {
-    constructor(...args) { super(...(args.length ? args : ['2026-09-29T12:00:00Z'])); }
+    constructor(...args) { super(...(args.length ? args : [time])); }
   };
   const refreshed = await setup(false, initial, [], null, midday);
   const timeScroll = () => find(refreshed.root, e => e.cls === 'sb-time-scroll');
@@ -164,6 +172,40 @@ async function setup(running = false, note = initial, extraFiles = [], sessions 
   reusedView.scrollTop = 100;
   refreshed.resize(reusedView, 350);
   assert.equal(reusedView.scrollTop, 100, 'Resizing a visible tab preserves manual scrolling');
+  const nowLine = find(reusedView, e => e.cls === 'sb-now');
+  const description = find(refreshed.root, e => e.placeholder === 'Block description');
+  description.value = 'Unfinished draft';
+  const readsBeforeTick = refreshed.reads.length;
+  assert.equal(refreshed.timers.size, 1);
+  assert([...refreshed.timers.values()][0].delay <= 60000);
+  time = '2026-09-29T12:01:00Z';
+  refreshed.tick();
+  assert.equal(nowLine.style.top, '1442px');
+  assert.match(find(reusedView, e => e['data-id'] === 'a-break-1').title, /10:00–active \(2h1m\)/);
+  assert.equal(reusedView.scrollTop, 100, 'Clock updates preserve manual scrolling');
+  assert.equal(refreshed.reads.length, readsBeforeTick, 'Clock updates do not read the daily note');
+  assert.strictEqual(find(refreshed.root, e => e.placeholder === 'Block description'), description);
+  assert.equal(description.value, 'Unfinished draft');
+
+  refreshed.root.empty();
+  refreshed.tick();
+  assert.equal(refreshed.timers.size, 0, 'A detached calendar stops ticking');
+  time = '2026-09-29T12:02:00Z';
+  await refreshed.rerun();
+  assert.equal(refreshed.timers.size, 1, 'A cached calendar restarts its clock after reattaching');
+  assert.equal(nowLine.style.top, '1444px', 'Reattaching updates the clock immediately');
+  time = '2026-09-30T00:01:00Z';
+  refreshed.tick();
+  assert.equal(nowLine.style.top, '2px', 'The UTC clock wraps even while the local date stays the same');
+  assert.strictEqual(timeScroll(), reusedView);
+  assert.equal(description.value, 'Unfinished draft');
+  midday.localDate = '2026-09-30';
+  time = '2026-09-30T04:00:00Z';
+  refreshed.tick();
+  assert(!find(reusedView, e => e.cls === 'sb-now'), 'The Now line leaves yesterday’s calendar at local midnight');
+  assert.equal(refreshed.timers.size, 0);
+  assert.strictEqual(timeScroll(), reusedView);
+  assert.equal(description.value, 'Unfinished draft');
 
   // Exercise pointer gestures through the same event handlers installed in Dataview.
   const timelineText = '## Plan\n- 0800-0810 Old ^p-old\n### Current\n- 0900-0920 A ^p-a\n- 0930-0940 B ^p-b\n## Actual\n- 0900-0905 Observed ^a-observed\n';
@@ -191,7 +233,9 @@ async function setup(running = false, note = initial, extraFiles = [], sessions 
   assert.equal(timeline.files.get(notePath), timelineText);
   await drag(find(planBox('p-a'), e => e['data-edge'] === 'end'), 560, 565);
   assert.deepEqual(spans(), [[540,565],[570,580]]);
-  const edit = planBox('p-a').oncontextmenu({ preventDefault() {}, stopPropagation() {} });
+  const rightClick = element => element.oncontextmenu({ preventDefault() {}, stopPropagation() {} });
+  rightClick(planBox('p-a'));
+  const edit = byLabel(timeline.body.children.at(-1), 'Edit time').onclick();
   const rangeDialog = timeline.body.children.at(-1);
   find(rangeDialog, e => e.tag === 'input').value = '09:02–09:25';
   await byLabel(rangeDialog, 'Save').onclick();
@@ -228,6 +272,56 @@ async function setup(running = false, note = initial, extraFiles = [], sessions 
   await drag(staleBox, 550, 555);
   assert(timeline.notices.includes('The Daily Note changed. Refresh and retry.'));
   assert(timeline.files.get(notePath).includes('External edit'));
+
+  const backfillText = timelineText + '- 1200- Ongoing ^a-ongoing\n';
+  const backfill = await setup(false, backfillText);
+  const actualStrip = find(backfill.root, e => e.title === 'Drag to log a completed block');
+  const actualLane = actualStrip.parent;
+  const observed = find(actualLane, e => e['data-id'] === 'a-observed');
+  actualLane.onpointerdown(pointer(observed, 541));
+  await actualLane.onpointerup(pointer(observed, 548));
+  assert.equal(backfill.body.children.length, 0, 'Existing Actual blocks retain their click behavior');
+  const touch = (target, minute) => ({ ...pointer(target, minute), pointerType: 'touch' });
+  actualLane.onpointerdown(touch(actualLane, 547));
+  actualLane.onpointermove(touch(actualLane, 534));
+  assert(!find(actualLane, e => e.cls === 'sb-range-preview'), 'Actual background still scrolls on touch');
+  actualLane.onpointerdown(touch(actualStrip, 547));
+  actualLane.onpointermove(touch(actualStrip, 534));
+  assert.equal(find(actualLane, e => e.cls === 'sb-create-time').textContent, '08:55–09:05');
+  const logging = actualLane.onpointerup(touch(actualStrip, 534));
+  assert(!find(actualLane, e => e.cls === 'sb-range-preview'));
+  const logDialog = backfill.body.children.at(-1);
+  find(logDialog, e => e.tag === 'input').value = 'Caught up on notes';
+  await byLabel(logDialog, 'Save').onclick();
+  await logging;
+  const logged = backfill.files.get(notePath);
+  assert(logged.startsWith(backfillText));
+  assert.match(logged, /- 0855-0905 Caught up on notes \^a-\w+/);
+  assert.deepEqual(S.activeOccurrences(logged).map(e => e.id), ['a-ongoing']);
+  const loggedId = S.actualIntervals(logged).at(-1).entry.id;
+  assert.equal(find(backfill.root, e => e['data-id'] === loggedId).style.width, '50%');
+  await byLabel(backfill.root, 'Undo').onclick();
+  assert.equal(backfill.files.get(notePath), backfillText);
+
+  const continuationText = '## Plan\n- 0900-0930 Focus ^p-focus\n## Actual\n- 0900-0915 Focus details ^a-focus-1\n- 0930-1000 Reading ^a-reading\n';
+  const continued = await setup(false, continuationText);
+  const actionFor = id => {
+    rightClick(find(continued.root, e => e['data-id'] === id));
+    return continued.body.children.at(-1);
+  };
+  await byLabel(actionFor('p-focus'), 'Continue now').onclick();
+  assert(continued.files.get(notePath).startsWith(continuationText));
+  assert.equal(S.activeOccurrences(continued.files.get(notePath)).at(-1).id, 'a-focus-2');
+  const alreadyActive = actionFor('a-focus-1');
+  assert(byLabel(alreadyActive, 'Continue now').disabled);
+  byLabel(alreadyActive, 'Cancel').onclick();
+  await byLabel(continued.root, 'Undo').onclick();
+  await byLabel(actionFor('a-focus-1'), 'Continue now').onclick();
+  const focus = S.activeOccurrences(continued.files.get(notePath)).at(-1);
+  assert.equal(focus.id, 'a-focus-2');
+  assert.equal(focus.body, 'Focus details');
+  await byLabel(actionFor('a-reading'), 'Continue now').onclick();
+  assert.deepEqual(S.activeOccurrences(continued.files.get(notePath)).map(e => e.id), ['a-focus-2', 'a-reading-c2']);
 
   const taskSource = '- [ ] Morning -- private comment ⏱️ 5:00 ➕ 2026-09-27 ^morning';
   const linked = await setup(false, `${taskSource}\n- [ ] Later ^later\n## Plan\n- 0900 p [[#^morning]] ^p-morning\n- 1100 q [[#^later]] ^p-later\n## Actual\n- 0900 p [[#^morning]] ^a-morning-1\n`);
