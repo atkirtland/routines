@@ -225,7 +225,7 @@
   const TIME = "(?:[01]\\d|2[0-3])[0-5]\\d";
   const BLOCK_ID = "[\\p{L}\\p{N}_-]+";
   const MAIN_RE = new RegExp(`^(\\s*)[-*+]\\s+(${TIME})(?:\\s+\\+(\\d+)([mh]))?\\s+(.+?)(?:\\s+\\^(${BLOCK_ID}))?\\s*$`, "u");
-  const CONTEXT_RE = new RegExp(`^(\\s*)[-*+]\\s+(${TIME})-(${TIME})?\\s+(.+?)(?:\\s+\\^(${BLOCK_ID}))?\\s*$`, "u");
+  const CONTEXT_RE = new RegExp(`^(\\s*)[-*+]\\s+(${TIME})-(${TIME}|2400)?\\s+(.+?)(?:\\s+\\^(${BLOCK_ID}))?\\s*$`, "u");
   const BOUNDARY_RE = new RegExp(`^(\\s*)[-*+]\\s+(${TIME})\\s+—(?:\\s+\\^(${BLOCK_ID}))?\\s*$`, "u");
   const heading = (lines, name) => lines.findIndex(x => new RegExp(`^##\\s+${name}\\s*$`, "i").test(x));
   const indentOf = s => s.replace(/\t/g, "    ").length;
@@ -252,8 +252,19 @@
         : role === "context"
           ? { role, line: i, indent, start: m[2], end: m[3] || null, body: m[4], id: m[5] || null, parent }
           : { role, line: i, indent, start: m[2], duration: m[3] ? Number(m[3]) * (m[4] === "h" ? 60 : 1) : null, body: m[5], id: m[6] || null, parent };
+      const timer = role === "context" && entry.body.match(/^\+(\d+)([mh])\s+(.+)$/u);
+      if (timer) {
+        entry.duration = Number(timer[1]) * (timer[2] === "h" ? 60 : 1);
+        entry.body = timer[3];
+      }
+      const intent = entry.body?.match(/\s+%%intent:([^%\s]+)%%$/u);
+      if (intent) {
+        entry.category = intent[1];
+        entry.body = entry.body.slice(0, intent.index);
+      }
       entry.revision = revisions.length - 1;
-      entries.push(entry); if (role === "main") stack.push({ indent, entry });
+      entries.push(entry);
+      if (role === "main" || (name === "Plan" && role === "context")) stack.push({ indent, entry });
     }
     const current = revisions.length - 1;
     for (const entry of entries) entry.superseded = entry.revision !== current;
@@ -307,13 +318,13 @@
     if (errors.length) return { text: String(text), changed: false, assigned: [], errors };
     const used = new Set(ids.map(x => x.id)), lines = section.lines.slice(), assigned = [];
     for (const entry of section.entries) {
-      if (entry.id) continue;
+      if (entry.id || entry.superseded) continue;
       const id = randomUniqueId("p", used);
       lines[entry.line] = `${lines[entry.line].replace(/\s+$/, "")} ^${id}`;
       entry.id = id;
       assigned.push({ line: entry.line, id, role: entry.role });
     }
-    return { text: lines.join("\n"), changed: assigned.length > 0, assigned, errors: [] };
+    return { text: lines.join(lineEnding(text)), changed: assigned.length > 0, assigned, errors: [] };
   }
   function ensureActualIds(text) {
     const original = String(text), section = parseSection(original, "Actual");
@@ -342,7 +353,7 @@
       }
       if (entry.role === "main") activeMain.push(entry);
     }
-    const repairedText = lines.join("\n"), counts = new Map(), errors = [];
+    const repairedText = lines.join(lineEnding(original)), counts = new Map(), errors = [];
     for (const entry of parseSection(repairedText, "Actual").entries)
       if (entry.id) counts.set(entry.id, (counts.get(entry.id) || 0) + 1);
     for (const [id, count] of counts) if (count > 1) errors.push(`Duplicate block ID '^${id}'`);
@@ -376,7 +387,13 @@
   function nextOccurrence(text, planId) {
     const re = new RegExp(`\\^a-${slug(planId)}-(\\d+)\\b`, "g"); let n = 0, m; while ((m = re.exec(text))) n = Math.max(n, +m[1]); return n + 1;
   }
-  function ensureActual(text) { return /^##\s+Actual\s*$/mi.test(text) ? text : `${text.replace(/\s*$/, "")}\n\n## Actual\n`; }
+  const lineEnding = text => text.includes("\r\n") ? "\r\n" : "\n";
+  function ensureActual(text) {
+    if (/^##\s+Actual\s*$/mi.test(text)) return text;
+    const newline = lineEnding(text);
+    const separator = text.endsWith(newline) ? newline : newline + newline;
+    return text + separator + "## Actual" + newline;
+  }
   function appendActual(text, line) {
     const base = ensureActual(text), lines = String(base).split(/\r?\n/), actual = heading(lines, "Actual");
     const end = sectionEnd(lines, actual);
@@ -384,7 +401,7 @@
     while (insert > actual + 1 && !lines[insert - 1].trim()) insert--;
     if (insert === actual + 1) lines.splice(insert, 0, "", line);
     else lines.splice(insert, 0, line);
-    return lines.join("\n").replace(/\s*$/, "") + "\n";
+    return lines.join(lineEnding(text));
   }
   function taskLinks(body) {
     const links = [];
@@ -457,7 +474,7 @@
     const lines = text.split(/\r?\n/), current = lines[actual.line];
     if (!current || actual.end) throw new Error("Context occurrence is not running");
     lines[actual.line] = current.replace(new RegExp(`(${TIME})-`), `$1-${time}`);
-    return lines.join("\n");
+    return lines.join(lineEnding(text));
   }
   function completedPlanSlugs(text) {
     const source = String(text), completed = new Set([...source.matchAll(/%%\s*scheduled-block-ended:\s*([\p{L}\p{N}_-]+)\s*%%/gu)].map(m => m[1]));
@@ -470,19 +487,24 @@
     }
     return completed;
   }
-  function editActualTime(text, entryLine, edge, value) {
+  function editActualTime(text, entryLine, edge, value, newEnd) {
     if (!new RegExp(`^${TIME}$`).test(value)) throw new Error("Use a valid UTC HHMM time");
     const state = actualState(text), entry = state.section.entries.find(e => e.line === entryLine);
     if (!entry) throw new Error("Actual entry no longer exists");
-    const lines = state.section.lines.slice(), replacement = timeMinutes(value);
+    const lines = state.section.lines.slice();
     if (edge === "end" && entry.role !== "context") throw new Error("Only context entries have editable inline end times");
     if (edge === "start") {
       lines[entry.line] = lines[entry.line].replace(new RegExp(`(${TIME})(?=-|\\s)`), value);
     } else {
       if (!entry.end) throw new Error("End the context before editing its end time");
-      lines[entry.line] = lines[entry.line].replace(new RegExp(`(${TIME})-(${TIME})`), `$1-${value}`);
+      lines[entry.line] = lines[entry.line].replace(new RegExp(`(${TIME})-(?:${TIME}|2400)`), `$1-${value}`);
     }
-    const result = lines.join("\n"), validation = validateActualIntervals(result);
+    if (newEnd != null) {
+      if (edge !== "start" || !entry.end || !new RegExp(`^(?:${TIME}|2400)$`).test(newEnd))
+        throw new Error("Choose a valid end for a completed block");
+      lines[entry.line] = lines[entry.line].replace(new RegExp(`(${TIME})-(?:${TIME}|2400)`), `$1-${newEnd}`);
+    }
+    const result = lines.join(lineEnding(text)), validation = validateActualIntervals(result);
     if (!validation.ok) throw new Error(validation.errors[0]);
     return result;
   }
@@ -499,6 +521,12 @@
   function blockBody({ tags = "", comment = "", links = [] }) {
     return [tags, comment, ...links].filter(Boolean).join(" ") || '"Block"';
   }
+  function replaceEntryBody(line, entry, body) {
+    const prefix = line.match(/^\s*[-*+]\s+\d{4}(?:-\d{0,4})?(?:\s+\+\d+[mh])?\s+/);
+    if (!prefix || !line.startsWith(entry.body, prefix[0].length)) throw new Error("The block changed. Refresh and retry.");
+    const start = prefix[0].length;
+    return line.slice(0, start) + body + line.slice(start + entry.body.length);
+  }
   function editActualBody(text, entryLine, changes) {
     const state = actualState(text), entry = state.section.entries.find(e => e.line === entryLine);
     if (!entry || entry.role === "boundary") throw new Error("Actual entry no longer exists");
@@ -511,15 +539,13 @@
     if (/\[\[|\]\]|\^/.test(tags + comment)) throw new Error("Tags and comments can't contain [[links]] or ^");
     if (!tags && !parts.links.length) throw new Error("Enter tags or keep a task.");
     const lines = state.section.lines.slice(), original = lines[entry.line];
-    const bodyEnd = entry.id ? original.lastIndexOf(`^${entry.id}`) : original.length;
-    const bodyStart = original.lastIndexOf(entry.body, bodyEnd);
-    if (bodyStart < 0) throw new Error("Actual entry changed; refresh and try again");
-    lines[entry.line] = original.slice(0, bodyStart) + blockBody({ tags, comment, links: parts.links }) + original.slice(bodyStart + entry.body.length);
-    return lines.join("\n");
+    lines[entry.line] = replaceEntryBody(original, entry, blockBody({ tags, comment, links: parts.links }));
+    return lines.join(lineEnding(text));
   }
   function actualIntervals(text) {
     const section = parseSection(text, "Actual"), entries = section.entries;
-    return entries.filter(e => e.role !== "boundary").map((entry, index) => {
+    return entries.map((entry, index) => {
+      if (entry.role === "boundary") return null;
       if (entry.role === "context") return { entry, start: timeMinutes(entry.start), end: entry.end ? timeMinutes(entry.end) : null };
       let end = null;
       for (const candidate of entries.slice(index + 1)) {
@@ -528,18 +554,145 @@
         }
       }
       return { entry, start: timeMinutes(entry.start), end };
+    }).filter(Boolean);
+  }
+  function clockMinute(minute) {
+    if (!Number.isInteger(minute) || minute < 0 || minute >= 1440) throw new Error("Choose a time within the UTC day");
+    return String(Math.floor(minute / 60)).padStart(2, "0") + String(minute % 60).padStart(2, "0");
+  }
+  function planIntervals(text) {
+    const entries = parseSection(text, "Plan").entries.filter(e => !e.superseded);
+    const enclosing = [];
+    return entries.flatMap((entry, index) => {
+      while (enclosing.length && enclosing.at(-1).entry.indent >= entry.indent) enclosing.pop();
+      if (entry.role === "boundary") return [];
+      const start = timeMinutes(entry.start);
+      let end = entry.end ? timeMinutes(entry.end) : null;
+      if (entry.role === "main") {
+        const next = entries.slice(index + 1).find(e => e.role !== "context" && e.indent <= entry.indent);
+        const limits = [next && timeMinutes(next.start), enclosing.at(-1)?.end].filter(Number.isFinite);
+        if (limits.length && Math.min(...limits) > start) end = Math.min(...limits);
+      }
+      const interval = { entry, start, end };
+      enclosing.push(interval);
+      return [interval];
     });
+  }
+  function rangeText(start, end) {
+    if (end == null || end <= start) throw new Error("Choose an end later than the start");
+    return clockMinute(start) + "-" + (end === 1440 ? "2400" : clockMinute(end));
+  }
+  function editPlan(text, changes, addition = null) {
+    const newline = text.includes("\r\n") ? "\r\n" : "\n";
+    if (addition && !/^##\s+Plan\s*$/mi.test(text)) text += newline + "## Plan" + newline;
+    const section = parseSection(text, "Plan"), lines = section.lines;
+    const before = planIntervals(text);
+    function writeRange(entry, start, end) {
+      lines[entry.line] = lines[entry.line].replace(/^(\s*[-*+]\s+)\d{4}(?:-\d{0,4})?/, (_, prefix) => prefix + rangeText(start, end));
+    }
+    const edited = new Set();
+    for (const change of changes) {
+      const item = before.find(i => i.entry.id === change.id);
+      if (!item) throw new Error("The current plan changed. Refresh and try again.");
+      if ("start" in change) {
+        writeRange(item.entry, change.start, change.end);
+        edited.add(change.id);
+      }
+      if ("category" in change) {
+        const marker = categoryMarker(change.category);
+        lines[item.entry.line] = lines[item.entry.line].replace(/(?:\s+%%intent:[^%\s]+%%)?(\s+\^[^\s]+\s*)$/, (_, suffix) => marker + suffix);
+      }
+    }
+    // Converting a legacy entry removes an implicit boundary for its neighbors.
+    // Recompute only while a conversion has affected another displayed span.
+    if (edited.size) {
+      const legacy = before.filter(i => i.entry.role === "main" && !edited.has(i.entry.id));
+      while (legacy.length) {
+        const spans = new Map(planIntervals(lines.join(newline)).map(i => [i.entry.line, i.end]));
+        const changed = legacy.filter(i => !edited.has(i.entry.id) && spans.get(i.entry.line) !== i.end);
+        if (!changed.length) break;
+        for (const old of changed) {
+          if (old.end == null) {
+            lines[old.entry.line] = lines[old.entry.line].replace(/^(\s*[-*+]\s+\d{4})/, "$1-");
+          } else writeRange(old.entry, old.start, old.end);
+          edited.add(old.entry.id);
+        }
+      }
+    }
+    if (addition) {
+      const body = addition.body.trim();
+      if (!body || /[\r\n]/.test(body)) throw new Error("Enter a single-line block label");
+      let at = section.end;
+      const firstLine = (section.revision?.line ?? section.start) + 1;
+      while (at > firstLine && !lines[at - 1].trim()) at--;
+      lines.splice(at, 0, "- " + rangeText(addition.start, addition.end) + " " + body + categoryMarker(addition.category) + " ^" + randomBlockId("p", text));
+      if (/^\s*[-*+]\s+/.test(lines[firstLine])) lines.splice(firstLine, 0, "");
+    }
+    return lines.join(newline);
+  }
+  function categoryMarker(category) {
+    if (!category) return "";
+    if (/[\s%]/u.test(category)) throw new Error("Use a category code without spaces or %");
+    return " %%intent:" + category + "%%";
+  }
+  function activeOccurrences(text) {
+    const state = actualState(text);
+    return [...state.mainChain, ...state.contexts];
+  }
+  function finishOccurrence(text, id, now = new Date()) {
+    const entry = activeOccurrences(text).find(e => e.id === id);
+    if (!entry) throw new Error("This occurrence is no longer active");
+    if (entry.role !== "main") return endBlock(text, entry, now);
+    // Preserve inferred history and independent lifetimes in a legacy chain.
+    const intervals = actualIntervals(text);
+    const lines = text.split(/\r?\n/);
+    const setRange = (e, end) => {
+      lines[e.line] = lines[e.line].replace(/^(\s*[-*+]\s+\d{4})/, (_, prefix) => prefix + "-" + end);
+    };
+    setRange(entry, hhmm(now));
+    for (const old of [...intervals].reverse()) {
+      if (old.entry.role !== "main" || old.end == null) continue;
+      const after = actualIntervals(lines.join("\n")).find(i => i.entry.line === old.entry.line);
+      if (after.end !== old.end) setRange(old.entry, clockMinute(old.end));
+    }
+    return lines.join(lineEnding(text));
+  }
+  function beginOccurrence(text, target, sourceId = null, now = new Date(), categoryOf = entry => entry.category) {
+    let plan = null;
+    if (target.planId) {
+      plan = parseSection(text, "Plan").entries.find(e => e.id === target.planId && !e.superseded && e.role !== "boundary");
+      if (!plan) throw new Error("This block is no longer in the current plan");
+    }
+    const body = (plan?.body ?? target.body ?? "").trim();
+    if (!body || /[\r\n]/.test(body)) throw new Error("Enter a single-line block description");
+    const category = categoryOf(plan ?? target);
+    const active = activeOccurrences(text);
+    if (plan && active.some(e => e.id?.match(/^a-(.+)-\d+$/)?.[1] === slug(plan.id))) throw new Error("This block is already active");
+    if (category && active.some(e => categoryOf(e) && categoryOf(e) !== category && e.id !== sourceId)) throw new Error("End the active intentional category before starting this one");
+    const base = sourceId ? finishOccurrence(text, sourceId, now) : text;
+    const id = plan ? "a-" + slug(plan.id) + "-" + nextOccurrence(text, plan.id) : randomBlockId("a", text);
+    return appendActual(base, "- " + hhmm(now) + "- " + body + categoryMarker((plan ?? target).category === category ? category : null) + " ^" + id);
+  }
+  function clockSpans(start, end) {
+    if (end == null || end >= start) return [[start, end]];
+    return end === 0 ? [[start, 1440]] : [[0, end], [start, 1440]];
   }
   function validateActualIntervals(text) {
     const intervals = actualIntervals(text), errors = [];
+    const spans = i => i.entry.role === "context" ? clockSpans(i.start, i.end) : [[i.start, i.end]];
+    const categories = intervals.filter(i => i.entry.category);
+    for (const [index, item] of categories.entries()) {
+      if (categories.slice(0, index).some(other => other.entry.category !== item.entry.category &&
+        spans(other).some(([a, b]) => spans(item).some(([c, d]) => a < (d ?? Infinity) && c < (b ?? Infinity)))))
+        errors.push("Intentional category intervals overlap");
+    }
     for (const interval of intervals) {
       const { entry, start, end } = interval;
-      if (end != null && end < start) errors.push(`'${entry.body || entry.id}' ends before it starts`);
+      if (entry.role !== "context" && end != null && end < start) errors.push(`'${entry.body || entry.id}' ends before it starts`);
       if (!entry.parent) continue;
       const parent = intervals.find(x => x.entry === entry.parent);
-      if (!parent) continue;
-      if (start < parent.start) errors.push(`'${entry.body || entry.id}' starts before its parent`);
-      if (parent.end != null && (start > parent.end || end != null && end > parent.end))
+      if (parent && !spans(interval).every(([a, b]) => spans(parent).some(([c, d]) =>
+        a >= c && (d == null || (a <= d && (b == null || b <= d))))))
         errors.push(`'${entry.body || entry.id}' falls outside its parent interval`);
     }
     return { ok: errors.length === 0, errors, intervals };
@@ -555,7 +708,7 @@
   }
   function inheritedRequirement(entry, reg, style = "preserve") {
     const scopes = [];
-    for (let p = entry; p; p = p.parent) if (p.role === "main" || p === entry) {
+    for (let p = entry; p; p = p.parent) {
       const scope = scopeToken(p.body, reg); if (scope) scopes.unshift(`(${scope})`);
     }
     if (!scopes.length) return true;
@@ -568,11 +721,11 @@
       const actual = lines.slice(write.start, write.start + write.afterLines.length);
       if (actual.length !== write.afterLines.length || actual.some((x, i) => x !== write.afterLines[i])) return { ok: false, text: current };
       lines.splice(write.start, write.afterLines.length, ...(write.beforeLines || []));
-      return { ok: true, text: lines.join("\n") };
+      return { ok: true, text: lines.join(current.includes("\r\n") ? "\r\n" : "\n") };
     }
     if (lines[write.line] !== write.after) return { ok: false, text: current };
     lines.splice(write.line, 1, ...(write.before == null ? [] : [write.before]));
-    return { ok: true, text: lines.join("\n") };
+    return { ok: true, text: lines.join(current.includes("\r\n") ? "\r\n" : "\n") };
   }
   function inlineClassifications(taskText) {
     const matches = [...String(taskText).matchAll(/#t\/([^\s#]+)/gu)].map(m => m[1]);
@@ -580,7 +733,7 @@
   }
   function resolveTaskClassification(taskText, pageProject) { return inlineClassifications(taskText) || pageProject || true; }
 
-  return { parseRegistryYaml, tokenize, parseExpression, validateRegistry, classify, formatExpression, shouldShowClassification, parseSection, planEntry, allBlockIds, randomBlockId, ensurePlanIds, ensureActualIds,
+  return { clockSpans, replaceEntryBody, planIntervals, editPlan, activeOccurrences, beginOccurrence, finishOccurrence, clockMinute, timeMinutes, slug, parseRegistryYaml, tokenize, parseExpression, validateRegistry, classify, formatExpression, shouldShowClassification, parseSection, planEntry, allBlockIds, randomBlockId, ensurePlanIds, ensureActualIds,
     actualState, actualIntervals, validateActualIntervals, startBlock, switchBlock, switchDepth, endBlock, completedPlanSlugs, taskLinks, taskLink, taskBlockIds, taskBlockId, doneTaskActuals, editActualTime, blockBodyParts, blockBody, editActualBody, progressFor, scopeToken, inheritedRequirement,
     replaceIfUnchanged, inlineClassifications, resolveTaskClassification, hhmm, ensureActual, appendActual };
 });

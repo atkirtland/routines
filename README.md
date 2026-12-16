@@ -41,29 +41,26 @@ The summary excludes breaks. Parent elapsed times include their children; the to
 
 ## Run a daily schedule
 
-Add a `## Plan` section to a Daily Note:
+Add planned intervals to the Daily Note. All schedule clocks use UTC. The date picker starts on the local date and remembers your selection.
 
 ```md
 ## Plan
-- 0900 w "Work"
-  - 0900 +25m "Pomodoro"
-- 1000 p "Errands"
-- 1100-1200 "Coworking"
+- 0900-1100 w Work ^p-work
+- 0910-0940 Draft report [[Tasks#^draft]] ^p-draft
+- 0910-0935 Pomodoro ^p-pom
 ```
 
-**All schedule times are UTC.** The date picker uses your local date initially and remembers your last selection.
+The timeline shows the full day with Plan and Actual side by side. Time runs from midnight at the top to the end of the day at the bottom. Today opens at the now line. Select a block to inspect its times and actions.
 
-Open **Schedule Runner**, select the date, and start a planned block or enter a description under **Unplanned block**. Then choose the tasks to work on during the block. The runner records starts and switches under `## Actual` in that Daily Note.
+- Overlapping plans appear side by side. Drag through empty Plan space or along its narrow right edge to create a block, including during an existing plan. Both ends of a new block snap to the nearest planned edge within two minutes, or to the nearest five-minute mark. Right-click a block or select **Edit time** to enter exact UTC times. Drag a block to move it or drag its top or bottom edge to resize it. Other blocks keep their times.
+- Choose **Select region**, drag across the time interval, then drag a highlighted block to move the selection together. **Undo** reverses the complete edit for ten seconds by default.
+- **Start now** records an occurrence at the current time. **Move plan to now** changes the plan. The picker includes earlier missed blocks, restarts, and unplanned activities.
+- **Start alongside** keeps every active block running. **Switch block** on an active occurrence ends that occurrence and starts the selected one at the same instant. **End** closes just that occurrence. Pause its running routine before ending or switching it.
+- The runner reads the category from the first tag token using the related time tracker's mode patterns (sibling `time/modes.json`, configurable via `config.modesPath`). The first matching mode wins. Without a modes file, the runner recognizes the prefixes `w` and `p`. An old `%%intent:…%%` marker supplies a fallback for unrecognized tags. Two activities with the same category can run alongside one another.
+- An Actual interval that crosses midnight appears at both ends of the daily note’s UTC clock. Both segments open the same occurrence. Overlapping Actual intervals appear side by side.
+- Active occurrences have an open range such as `0910-`. Each stays open until explicitly ended or switched, even after its tasks finish or the scheduled end passes. Right-click or long-press an active card's name to edit its tags and comment. Click a recorded time in the active or recently ended list to edit it.
 
-- **Switch block** changes the current activity. Pause any running task timer first.
-- **Start new block** records unplanned work.
-- **Start new context** records overlapping activity; use **End** to close it.
-- **Add context** on the active block starts a planned or unplanned context alongside it, even while its routine timer is running.
-- Right-click (or long-press) an active block's or context's name to edit its tags and comment. The Actual line keeps the form `- HHMM <tags> <comment> <task links> ^id`: tags are the first space-separated word, and the comment is the rest.
-- **Restart** returns to an ended planned block.
-- Click a recorded time to edit it. Schedule edits have a ten-second **Undo** by default.
-
-Indent blocks to nest them. `+25m` starts a timer when you start the block. A range such as `1100-1200` describes an overlapping context. Use `HHMM —` for an explicit main-block boundary. Blocks never start, switch, or end automatically.
+Existing start-only entries, nested plans, `+25m` annotations, and `HHMM —` boundaries remain readable. The timeline infers a legacy span from its enclosing interval or next main-line boundary. A question mark marks an unspecified end. Editing a span can make neighboring legacy spans explicit to preserve their timing.
 
 When you enter a block or context, **Choose tasks for this block** opens. Tasks linked in the plan are suggested and selected initially. Both runners share the note search and task-tree selector: choose a note, then select whole task trees or individual branches using the same search, expand/collapse, enable/disable, and keyboard controls. No notes are suggested before you type, and only the chosen note is read to find tasks. You can choose another note to add more tasks while keeping your selection. Remove any task suggestions you don't want, then click **Use selected tasks**. You can also leave the selection empty to track the block or context without a routine.
 
@@ -84,7 +81,7 @@ Selected tasks appear with **Start routine** and the same task selection and exe
 
 Selections are saved as links on the current `## Actual` entry, leaving the plan's suggestions unchanged. Tasks without block IDs receive IDs when selected. Tasks in the Daily Note itself are linked as `[[#^morning]]`; tasks in other notes are aliased to their ID, as in `[[Tasks#^morning|^morning]]`, so all links look alike. The runner also adds missing schedule block IDs automatically; keep existing IDs when editing your plan.
 
-To replan, add a `###` heading inside `## Plan` and write the replacement plan beneath it. Only the last revision is offered for starting; earlier plans and Actual records remain.
+Timeline edits update the current plan in place. To keep a revision yourself, add a `###` heading inside `## Plan` and write the replacement beneath it. Only the last revision appears in the timeline and picker. Earlier revisions still resolve historical Actual links.
 
 ## Project codes
 
