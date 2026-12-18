@@ -43,11 +43,14 @@ const selectTask = (panel, label, enabled = true) => {
 };
 const notePath = '2026-09-29.md';
 const initial = '## Plan\n- 0900 Work ^p-work\n- 1000 Break ^p-break\n- 1100 Later ^p-later\n\n## Actual\n- 0900 Work ^a-work-1\n- 1000 Break ^a-break-1\n';
-async function setup(running = false, note = initial, extraFiles = [], sessions = null, clock = Date) {
+class FixtureDate extends Date {
+  constructor(...args) { super(...(args.length ? args : ['2026-09-29T12:00:00Z'])); }
+}
+async function setup(running = false, note = initial, extraFiles = [], sessions = null, clock = FixtureDate) {
   const files = new Map([[notePath, note], ['Runner/cache/schedule-runner-state.yaml', JSON.stringify({ 'schedule-runner-state-version': 2, sessions: { 'p-break': { running } } })]]);
   for (const [path, text] of extraFiles) files.set(path, text);
   if (sessions) files.set('Runner/cache/schedule-runner-state.yaml', JSON.stringify({ 'schedule-runner-state-version': 2, sessions }));
-  const root = new Element('root'), body = new Element('body'), notices = [], routineOptions = [], reads = [];
+  const root = new Element('root'), body = new Element('body'), notices = [], routineOptions = [], reads = [], confirmations = [];
   const versions = new Map();
   const app = { metadataCache: { getFileCache: () => ({}), getFirstLinkpathDest: path => files.has(path) ? { path } : null }, internalPlugins: { plugins: {} }, vault: {
     getMarkdownFiles: () => [...files.keys()].filter(path => path.endsWith('.md')).map(path => ({ path })),
@@ -58,6 +61,7 @@ async function setup(running = false, note = initial, extraFiles = [], sessions 
   const observers = new Map(), timers = new Map();
   let nextTimer = 0;
   const window = {
+    confirm(message) { confirmations.push(message); return this.acceptConfirmation ?? false; },
     setInterval(callback, delay) { timers.set(++nextTimer, { callback, delay }); return nextTimer; },
     clearInterval(id) { timers.delete(id); },
     ResizeObserver: class {
@@ -81,7 +85,7 @@ async function setup(running = false, note = initial, extraFiles = [], sessions 
   });
   await run();
   const tick = () => [...timers.values()].forEach(({ callback }) => callback());
-  return { root, body, files, notices, routineOptions, reads, resize, timers, tick,
+  return { root, body, files, notices, routineOptions, reads, resize, timers, tick, confirmations, window,
     rerun: async () => { root.empty(); await run(); } };
 }
 (async () => {
@@ -135,7 +139,7 @@ async function setup(running = false, note = initial, extraFiles = [], sessions 
   const evening = find(overnight.root, e => e['data-id'] === 'a-htgz811sek-1' && e.style.top === '2400px');
   const gestures = find(overnight.root, e => e['data-id'] === 'a-olcw6orc13');
   assert.equal(morning.style.height, '578px');
-  assert.equal(evening.style.height, '480px');
+  assert.equal(evening.style.height, '1058px');
   assert.equal(gestures.style.top, '38px');
   assert.equal(gestures.style.height, '538px');
   assert.equal(morning.style.width, '50%');
@@ -196,7 +200,7 @@ async function setup(running = false, note = initial, extraFiles = [], sessions 
   assert.equal(nowLine.style.top, '1444px', 'Reattaching updates the clock immediately');
   time = '2026-09-30T00:01:00Z';
   refreshed.tick();
-  assert.equal(nowLine.style.top, '2px', 'The UTC clock wraps even while the local date stays the same');
+  assert.equal(nowLine.style.top, '2882px', 'The Now line continues past UTC midnight');
   assert.strictEqual(timeScroll(), reusedView);
   assert.equal(description.value, 'Unfinished draft');
   midday.localDate = '2026-09-30';
@@ -234,6 +238,102 @@ async function setup(running = false, note = initial, extraFiles = [], sessions 
   await drag(find(planBox('p-a'), e => e['data-edge'] === 'end'), 560, 565);
   assert.deepEqual(spans(), [[540,565],[570,580]]);
   const rightClick = element => element.oncontextmenu({ preventDefault() {}, stopPropagation() {} });
+  const snapText = '## Plan\n- 0903-0920 Move me ^p-drag\n- 0932-0947 Neighbor ^p-neighbor\n';
+  const snapping = await setup(false, snapText);
+  const snapBox = () => find(snapping.root, e => e['data-id'] === 'p-drag');
+  const dragLabel = root => find(root, e => e.cls === 'sb-drag-time' && !e.hidden);
+  const snapLane = snapBox().parent.parent;
+  snapLane.onpointerdown(pointer(snapBox(), 550));
+  snapLane.onpointermove(pointer(snapBox(), 561));
+  assert.equal(dragLabel(snapping.root).textContent, '09:15–09:32', 'Move matches an off-grid end while preserving duration');
+  assert.equal(dragLabel(snapping.root).parent.cls, 'sb-detail-time');
+  await snapLane.onpointerup(pointer(snapBox(), 561));
+  assert(!dragLabel(snapping.root));
+  assert.match(snapping.files.get(notePath), /0915-0932 Move me/);
+  await byLabel(snapping.root, 'Undo').onclick();
+  const restoredSnapLane = snapBox().parent.parent;
+  snapBox().onclick({ detail: 0 });
+  const inspectedTime = find(snapping.root, e => e.cls === 'sb-detail-time').children[0];
+  assert.match(inspectedTime.textContent, /09:03–09:20/);
+  const snapStart = find(snapBox(), e => e['data-edge'] === 'start');
+  restoredSnapLane.onpointerdown(pointer(snapStart, 543));
+  restoredSnapLane.onpointermove(pointer(snapStart, 546));
+  assert.equal(dragLabel(snapping.root).textContent, '09:05–09:20', 'Resize falls back to the five-minute grid');
+  assert.equal(inspectedTime.style.visibility, 'hidden');
+  restoredSnapLane.onlostpointercapture();
+  assert(!dragLabel(snapping.root));
+  assert.equal(inspectedTime.style.visibility, '');
+  assert.equal(snapping.files.get(notePath), snapText);
+  const snapEnd = find(snapBox(), e => e['data-edge'] === 'end');
+  restoredSnapLane.onpointerdown(pointer(snapEnd, 560));
+  restoredSnapLane.onpointermove(pointer(snapEnd, 571));
+  assert.equal(dragLabel(snapping.root).textContent, '09:03–09:32');
+  await restoredSnapLane.onpointerup(pointer(snapEnd, 571));
+  assert.match(snapping.files.get(notePath), /0903-0932 Move me/);
+
+  const night = await setup(false, '## Plan\n- 2330-2355 Late ^p-late\n');
+  const nightGrid = find(night.root, e => e.cls === 'sb-axis-row sb-day');
+  const initialHeight = Number.parseInt(nightGrid.style.height);
+  byLabel(night.root, 'Show more time').onclick();
+  assert.equal(Number.parseInt(nightGrid.style.height), initialHeight + 2880);
+  const nightPlan = find(nightGrid, e => e['data-id'] === 'p-late');
+  const nightPlanLane = nightPlan.parent.parent;
+  const nightPlanHandle = find(nightPlan, e => e['data-edge'] === 'end');
+  nightPlanLane.onpointerdown(pointer(nightPlanHandle, 1435));
+  await nightPlanLane.onpointerup(pointer(nightPlanHandle, 1515));
+  assert.match(night.files.get(notePath), /2330-2515 Late/);
+  assert.equal(Number.parseInt(find(night.root, e => e.cls === 'sb-axis-row sb-day').style.height), initialHeight + 2880);
+  rightClick(find(night.root, e => e['data-id'] === 'p-late'));
+  const nightEdit = byLabel(night.body.children.at(-1), 'Edit time').onclick();
+  const nightEditDialog = night.body.children.at(-1);
+  find(nightEditDialog, e => e.tag === 'input').value = '23:30–01:30';
+  await byLabel(nightEditDialog, 'Save').onclick();
+  await nightEdit;
+  assert.match(night.files.get(notePath), /2330-2530 Late/);
+  const nightStrip = find(night.root, e => e.title === 'Drag to log a completed block');
+  nightStrip.parent.onpointerdown(pointer(nightStrip, 1435));
+  const nightLogging = nightStrip.parent.onpointerup(pointer(nightStrip, 1460));
+  const nightDialog = night.body.children.at(-1);
+  find(nightDialog, e => e.tag === 'input').value = 'Logged overnight';
+  await byLabel(nightDialog, 'Save').onclick();
+  await nightLogging;
+  assert.match(night.files.get(notePath), /2355-2420 Logged overnight/);
+  assert.deepEqual(S.actualIntervals(night.files.get(notePath)).map(i => [i.start, i.end]), [[1435, 1460]]);
+
+  time = '2026-09-30T01:00:00Z';
+  midday.localDate = '2026-09-29';
+  const runningOvernight = await setup(false, '## Plan\n- 2500-2800 Late ^p-late\n', [], null, midday);
+  rightClick(find(runningOvernight.root, e => e['data-id'] === 'p-late'));
+  await byLabel(runningOvernight.body.children.at(-1), 'Start now').onclick();
+  assert.match(runningOvernight.files.get(notePath), /2500- Late/);
+  time = '2026-09-30T04:10:00Z';
+  midday.localDate = '2026-09-30';
+  runningOvernight.tick();
+  rightClick(find(runningOvernight.root, e => e['data-id'] === 'a-late-1'));
+  await byLabel(runningOvernight.body.children.at(-1), 'End').onclick();
+  assert.match(runningOvernight.files.get(notePath), /2500-2810 Late/);
+
+  const deletionText = '## Plan\n- 0800-0900 Focus ^p-focus\n## Actual\n- 0810-0830 Focus ^a-focus-1\n- 0820-0840 Reading ^a-reading\n';
+  const deletion = await setup(false, deletionText);
+  const deleteFromMenu = async id => {
+    rightClick(find(deletion.root, e => e['data-id'] === id));
+    await byLabel(deletion.body.children.at(-1), 'Delete').onclick();
+  };
+  await deleteFromMenu('p-focus');
+  assert.match(deletion.confirmations.at(-1), /Delete this Plan block/);
+  assert.equal(deletion.files.get(notePath), deletionText);
+  deletion.window.acceptConfirmation = true;
+  await deleteFromMenu('p-focus');
+  assert.deepEqual(S.planIntervals(deletion.files.get(notePath)), []);
+  assert.deepEqual(S.actualIntervals(deletion.files.get(notePath)).map(i => i.entry.id), ['a-focus-1', 'a-reading']);
+  await byLabel(deletion.root, 'Undo').onclick();
+  assert.equal(deletion.files.get(notePath), deletionText);
+  await deleteFromMenu('a-focus-1');
+  assert.match(deletion.confirmations.at(-1), /Delete this Actual block/);
+  assert.equal(S.planIntervals(deletion.files.get(notePath))[0].entry.id, 'p-focus');
+  assert.deepEqual(S.actualIntervals(deletion.files.get(notePath)).map(i => i.entry.id), ['a-reading']);
+  await byLabel(deletion.root, 'Undo').onclick();
+  assert.equal(deletion.files.get(notePath), deletionText);
   rightClick(planBox('p-a'));
   const edit = byLabel(timeline.body.children.at(-1), 'Edit time').onclick();
   const rangeDialog = timeline.body.children.at(-1);
@@ -243,7 +343,7 @@ async function setup(running = false, note = initial, extraFiles = [], sessions 
   assert.deepEqual(spans(), [[542,565],[570,580]]);
   const lane = planLane();
   const strip = find(lane, e => e.cls === 'sb-create-strip');
-  const timeLabel = () => find(lane, e => e.cls === 'sb-create-time');
+  const timeLabel = () => dragLabel(timeline.root);
   lane.onpointerdown(pointer(strip, 559));
   lane.onpointermove(pointer(strip, 569));
   assert.equal(timeLabel().textContent, '09:20–09:30');
@@ -279,15 +379,16 @@ async function setup(running = false, note = initial, extraFiles = [], sessions 
   const actualLane = actualStrip.parent;
   const observed = find(actualLane, e => e['data-id'] === 'a-observed');
   actualLane.onpointerdown(pointer(observed, 541));
-  await actualLane.onpointerup(pointer(observed, 548));
-  assert.equal(backfill.body.children.length, 0, 'Existing Actual blocks retain their click behavior');
+  await actualLane.onpointerup(pointer(observed, 541));
+  assert.equal(observed['aria-pressed'], 'true', 'Clicking an Actual block selects it');
+  assert.equal(backfill.files.get(notePath), backfillText);
   const touch = (target, minute) => ({ ...pointer(target, minute), pointerType: 'touch' });
   actualLane.onpointerdown(touch(actualLane, 547));
   actualLane.onpointermove(touch(actualLane, 534));
   assert(!find(actualLane, e => e.cls === 'sb-range-preview'), 'Actual background still scrolls on touch');
   actualLane.onpointerdown(touch(actualStrip, 547));
   actualLane.onpointermove(touch(actualStrip, 534));
-  assert.equal(find(actualLane, e => e.cls === 'sb-create-time').textContent, '08:55–09:05');
+  assert.equal(dragLabel(backfill.root).textContent, '08:55–09:05');
   const logging = actualLane.onpointerup(touch(actualStrip, 534));
   assert(!find(actualLane, e => e.cls === 'sb-range-preview'));
   const logDialog = backfill.body.children.at(-1);
@@ -302,6 +403,38 @@ async function setup(running = false, note = initial, extraFiles = [], sessions 
   assert.equal(find(backfill.root, e => e['data-id'] === loggedId).style.width, '50%');
   await byLabel(backfill.root, 'Undo').onclick();
   assert.equal(backfill.files.get(notePath), backfillText);
+
+  const actualEditText = '## Actual\n- 0900-0930 First ^a-first\n- 0920-0940 Second ^a-second\n- 1000- Active ^a-active\n';
+  const actualEdit = await setup(false, actualEditText);
+  const actualEditBox = id => find(actualEdit.root, e => e['data-id'] === id);
+  const actualEditLane = () => actualEditBox('a-first').parent.parent;
+  const actualDrag = async (target, from, to) => {
+    const lane = actualEditLane();
+    lane.onpointerdown(pointer(target, from));
+    lane.onpointermove(pointer(target, to));
+    await lane.onpointerup(pointer(target, to));
+  };
+  const actualTimes = () => S.actualIntervals(actualEdit.files.get(notePath)).map(i => [i.start, i.end]);
+  await actualDrag(find(actualEditBox('a-first'), e => e['data-edge'] === 'end'), 570, 580);
+  assert.deepEqual(actualTimes(), [[540, 580], [560, 580], [600, null]]);
+  await actualDrag(find(actualEditBox('a-first'), e => e['data-edge'] === 'start'), 540, 535);
+  assert.deepEqual(actualTimes(), [[535, 580], [560, 580], [600, null]]);
+  assert(!find(actualEditBox('a-active'), e => e['data-edge'] === 'end'));
+  const activeStart = find(actualEditBox('a-active'), e => e['data-edge'] === 'start');
+  const activeLane = actualEditLane();
+  activeLane.onpointerdown(pointer(activeStart, 600));
+  activeLane.onpointermove(pointer(activeStart, 597));
+  assert.equal(dragLabel(actualEdit.root).textContent, '09:55–active');
+  await activeLane.onpointerup(pointer(activeStart, 597));
+  assert.deepEqual(actualTimes(), [[535, 580], [560, 580], [595, null]]);
+  byLabel(actualEdit.root, 'Select region').onclick();
+  await actualDrag(actualEditLane(), 530, 585);
+  assert.equal(actualEditBox('a-first')['aria-pressed'], 'true');
+  assert.equal(actualEditBox('a-second')['aria-pressed'], 'true');
+  await actualDrag(actualEditBox('a-first'), 545, 549);
+  assert.deepEqual(actualTimes(), [[540, 585], [565, 585], [595, null]]);
+  await byLabel(actualEdit.root, 'Undo').onclick();
+  assert.deepEqual(actualTimes(), [[535, 580], [560, 580], [595, null]]);
 
   const continuationText = '## Plan\n- 0900-0930 Focus ^p-focus\n## Actual\n- 0900-0915 Focus details ^a-focus-1\n- 0930-1000 Reading ^a-reading\n';
   const continued = await setup(false, continuationText);
@@ -322,6 +455,14 @@ async function setup(running = false, note = initial, extraFiles = [], sessions 
   assert.equal(focus.body, 'Focus details');
   await byLabel(actionFor('a-reading'), 'Continue now').onclick();
   assert.deepEqual(S.activeOccurrences(continued.files.get(notePath)).map(e => e.id), ['a-focus-2', 'a-reading-c2']);
+  const activeMenu = actionFor('a-focus-2');
+  for (const label of ['End', 'Switch block', 'Edit time', 'Edit tags and comment', 'Choose tasks']) {
+    assert.equal(byLabel(activeMenu, label).disabled, false, `${label} is available on the active Actual block`);
+  }
+  assert(!byLabel(activeMenu, 'Continue now'));
+  await byLabel(activeMenu, 'End').onclick();
+  assert.deepEqual(S.activeOccurrences(continued.files.get(notePath)).map(e => e.id), ['a-reading-c2']);
+  assert.equal(continued.body.children.length, 0);
 
   const taskSource = '- [ ] Morning -- private comment ⏱️ 5:00 ➕ 2026-09-27 ^morning';
   const linked = await setup(false, `${taskSource}\n- [ ] Later ^later\n## Plan\n- 0900 p [[#^morning]] ^p-morning\n- 1100 q [[#^later]] ^p-later\n## Actual\n- 0900 p [[#^morning]] ^a-morning-1\n`);
@@ -360,6 +501,13 @@ async function setup(running = false, note = initial, extraFiles = [], sessions 
   const guarded = await setup(true);
   assert.equal(byLabel(guarded.root, 'Switch block').disabled, true, 'Pause the routine timer before opening Switch block');
   assert(find(guarded.root, x => x.text === 'Pause the routine timer before switching or ending this scheduled block.'));
+  rightClick(find(guarded.root, e => e['data-id'] === 'a-break-1'));
+  const guardedMenu = guarded.body.children.at(-1);
+  assert.equal(byLabel(guardedMenu, 'Switch block').disabled, true);
+  assert.equal(byLabel(guardedMenu, 'End').disabled, true);
+  assert.equal(byLabel(guardedMenu, 'Delete').disabled, true);
+  assert.equal(byLabel(guardedMenu, 'Choose tasks').disabled, false);
+  byLabel(guardedMenu, 'Cancel').onclick();
   assert.equal(byLabel(guarded.root, 'Start new block').disabled, false);
   find(guarded.root, x => x.placeholder === 'Block description').value = 'Call a friend';
   await byLabel(guarded.root, 'Start new block').onclick();
@@ -404,8 +552,13 @@ async function setup(running = false, note = initial, extraFiles = [], sessions 
   const plannedBox = find(prepared.root, e => e['data-id'] === 'p-focus');
   plannedBox.onclick({ detail: 0 });
   const timelineHost = find(prepared.root, e => e.cls === 'sb-timeline');
-  await byLabel(timelineHost, 'Choose tasks').onclick();
-  const planPicker = find(timelineHost, e => e.cls === 'sb-task-picker');
+  rightClick(plannedBox);
+  const planMenu = prepared.body.children.at(-1);
+  for (const label of ['Edit time', 'Start now', 'Move plan to now', 'Choose tasks']) {
+    assert.equal(byLabel(planMenu, label).disabled, byLabel(timelineHost, label).disabled);
+  }
+  await byLabel(planMenu, 'Choose tasks').onclick();
+  const planPicker = find(planMenu, e => e.cls === 'sb-task-picker');
   await chooseNote(planPicker, 'Tasks.md');
   const parentToggle = find(treeRow(planPicker, 'Reporting'), e => e.cls === 'rr-enable-switch');
   assert.equal(parentToggle.checked, false);
@@ -416,6 +569,7 @@ async function setup(running = false, note = initial, extraFiles = [], sessions 
   assert.equal(leafToggle.disabled, false);
   selectTask(planPicker, 'Prepare report');
   await byLabel(planPicker, 'Use selected tasks').onclick();
+  assert.equal(prepared.body.children.length, 0);
   const savedPlan = prepared.files.get(notePath);
   assert(savedPlan.startsWith(editablePlan.split('###')[0]));
   assert.match(savedPlan, /### Latest\n- 0900-0930 Focus \[\[Tasks.md#\^task-/);

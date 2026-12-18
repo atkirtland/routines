@@ -89,24 +89,44 @@ try {
     .sb-day{position:relative;background:repeating-linear-gradient(to bottom,var(--background-modifier-border) 0 1px,transparent 1px 120px)}
     .sb-hour{position:absolute;font-size:.8em;color:var(--text-muted)}
     .sb-lane{position:relative;border-left:1px solid var(--background-modifier-border)}
-    .sb-day>.sb-lane:nth-child(2),.sb-create-strip{touch-action:none}
+    .sb-day>.sb-lane:nth-child(2),.sb-create-strip,.sb-lane[data-region=true]{touch-action:none}
     .sb-day .sb-note{position:absolute;display:block;box-sizing:border-box;min-height:0;padding:0 4px;overflow:hidden;text-align:left;line-height:1.1;background:var(--background-secondary);border:1px solid var(--interactive-accent);border-radius:3px;user-select:none}
+    .sb-day .sb-note[hidden]{display:none}
     .sb-note[data-mismatch=true]{border-inline-start:4px solid var(--color-orange)}
     .sb-note[aria-pressed=true],.sb-range-preview{outline:2px solid var(--interactive-accent);z-index:2}
+    .sb-note[data-movable],.sb-edge{touch-action:none}
     .sb-edge{position:absolute;left:0;width:100%;height:min(5px,25%);cursor:ns-resize}.sb-edge-start{top:0}.sb-edge-end{bottom:0}
     .sb-range-preview{position:absolute;inset-inline:0;background:var(--text-selection);pointer-events:none}
-    .sb-create-time{position:absolute;inset-inline-start:100%;margin-inline-start:.25em;padding:.15em .35em;border:1px solid var(--background-modifier-border);border-radius:3px;background:var(--background-primary);color:var(--text-normal);font-size:.8em;font-variant-numeric:tabular-nums;white-space:nowrap}
-    .sb-day>.sb-lane:last-child .sb-create-time{inset-inline-start:auto;inset-inline-end:.25em}
+    .sb-detail-time{position:relative;min-height:1.25em}
+    .sb-detail-actions{display:contents}
+    .sb-drag-time{position:absolute;inset-block-start:0;inset-inline-start:0;white-space:nowrap;font-variant-numeric:tabular-nums}
     .sb-now{position:absolute;inset-inline:0;border-top:2px solid var(--color-red);pointer-events:none;z-index:3}
     .sb-now button{position:absolute;right:0;bottom:0;pointer-events:auto;font-size:.75em}
     .sb-timeline>.sb-row{margin-bottom:.4em}`;
   root.appendChild(style);
 
   const button = (label, fn, disabled = false) => { const b = document.createElement("button"); b.textContent = label; b.disabled = disabled; b.onclick = fn; return b; };
+  const addActiveActions = (row, hintHost, entry, { endOccurrence, switchFrom, running, dismiss }) => {
+    const switchButton = row.appendChild(button("Switch block", () => { dismiss?.(); return switchFrom(entry); }));
+    const endButton = row.appendChild(button("End", () => { dismiss?.(); return endOccurrence(entry); }));
+    const hint = hintHost.createDiv({ cls: "sb-muted", text: "Pause the routine timer before switching or ending this scheduled block." });
+    const update = () => {
+      const blocked = running(entry);
+      switchButton.disabled = endButton.disabled = blocked;
+      hint.hidden = !blocked;
+    };
+    update();
+    return update;
+  };
   const undoRecord = (before, after, extra = null) => {
     const beforeLines = before.split(/\r?\n/), afterLines = after.split(/\r?\n/);
     let start = 0; while (start < beforeLines.length && start < afterLines.length && beforeLines[start] === afterLines[start]) start++;
     let suffix = 0; while (suffix < beforeLines.length - start && suffix < afterLines.length - start && beforeLines[beforeLines.length - 1 - suffix] === afterLines[afterLines.length - 1 - suffix]) suffix++;
+    if (beforeLines.length > afterLines.length && start + suffix === afterLines.length) {
+      // Anchor a pure deletion to a neighboring line so Undo can check its location.
+      if (suffix) suffix--;
+      else if (start) start--;
+    }
     return { path: dailyPath, expires: Date.now() + (rawRegistry.settings?.["undo-seconds"] || 10) * 1000,
       start, beforeLines: beforeLines.slice(start, beforeLines.length - suffix), afterLines: afterLines.slice(start, afterLines.length - suffix), extra };
   };
@@ -133,11 +153,22 @@ try {
     modal.addEventListener("cancel", event => { event.preventDefault(); finish(null); });
     document.body.appendChild(modal); modal.showModal(); input.focus(); input.select();
   });
+  const clockLabel = value => value.replace(/(\d{2})$/, ":$1");
+  const minuteOnDate = (date, now = new Date()) => {
+    const midnight = new Date(`${date}T00:00:00`);
+    midnight.setUTCHours(0, 0, 0, 0);
+    return Math.floor((now - midnight) / 60000);
+  };
+  const currentClock = () => {
+    const minute = minuteOnDate(selectedDate);
+    const withinNote = minute >= 0 && minute <= SB.MAX_CLOCK_MINUTE;
+    return SB.clockMinute(withinNote ? minute : minuteOnDate(moment().format("YYYY-MM-DD")));
+  };
   const utcPicker = async initial => {
-    const nativeValue = await textPicker("UTC time", `${initial.slice(0, 2)}:${initial.slice(2)}`, "time");
-    const value = nativeValue?.replace(":", "");
+    const input = await textPicker("UTC time (e.g. 09:30 or 25:30 for the next day)", clockLabel(initial));
+    const value = input?.replace(":", "");
     if (value == null) return null;
-    if (!/^(?:[01]\d|2[0-3])[0-5]\d$/.test(value)) { new Notice("Use a valid UTC HHMM time"); return null; }
+    if (!/^\d{2,3}[0-5]\d$/.test(value)) { new Notice("Use a valid UTC HH:MM time"); return null; }
     return value;
   };
   const displayBody = (body, evidences) => {
@@ -274,6 +305,7 @@ try {
     }
   };
   const saveEmbeddedState = () => {
+    updateRoutineControls.forEach(update => update());
     clearTimeout(embeddedCoordinator.saveTimer);
     embeddedCoordinator.saveTimer = setTimeout(() => {
       writeEmbeddedState(embeddedStateSnapshot());
@@ -641,6 +673,7 @@ try {
     };
     row.appendChild(button("Choose tasks", open));
     if (!panel.hidden) await open(false);
+    return open;
   };
   const completeTask = (evidence, control) => enqueueEmbedded(async () => {
     control.disabled = true;
@@ -653,35 +686,73 @@ try {
     } catch (error) { control.disabled = false; new Notice(`Task completion failed: ${error.message}`); }
   });
 
-  let timelinePosition = null, restoreNowAfterAttach, disposeTimeline;
-  function renderTimeline({ text, openPicker, start, isActive, continueActual, canContinue, save, recordActual, saveActualTime, endOccurrence, switchFrom, running, plannedFor }) {
+  let timelinePosition = null, requestedTimelineEnd = 0, restoreNowAfterAttach, disposeTimeline;
+  function renderTimeline({ text, openPicker, start, isActive, continueActual, canContinue, save, recordActual, saveActualRanges, activeActions, chooseActualTasks, plannedFor, deleteBlock, deleteBlocked }) {
     const plans = SB.planIntervals(text), actuals = SB.actualIntervals(text);
     let today = selectedDate === moment().format("YYYY-MM-DD");
-    const minuteNow = () => SB.timeMinutes(SB.hhmm(new Date()));
-    const scale = 2, day = 1440;
-    const clock = m => m === day ? "24:00" : SB.clockMinute(m).replace(/^(..)/, "$1:");
+    const minuteNow = () => minuteOnDate(selectedDate);
+    const scale = 2, day = SB.DAY_MINUTES;
+    const clock = m => clockLabel(SB.clockMinute(m));
+    const endMinute = item => item.end == null ? null : SB.overnightEnd(item.start, item.end);
     const host = root.createDiv({ cls: "sb-timeline" });
     const bar = host.createDiv({ cls: "sb-row" });
     bar.appendChild(button("Select time block", openPicker));
-    let region = false, selected = new Set();
+    let region = false, selected = new Set(), selectedLane;
     const regionButton = button("Select region", () => {
       region = !region; selected.clear(); paintSelection();
+      actualLane.setAttribute("data-region", String(region));
       regionButton.setAttribute("aria-pressed", String(region));
       regionButton.textContent = region ? "Finish selecting" : "Select region";
     });
     bar.appendChild(regionButton);
     const detail = host.createDiv({ cls: "sb-row" });
+    const detailTime = detail.createEl("strong", { cls: "sb-detail-time" });
+    const inspectedTime = detailTime.createSpan();
+    const dragTime = detailTime.createSpan({ cls: "sb-drag-time" });
+    dragTime.hidden = true;
+    const detailActions = detail.createDiv({ cls: "sb-detail-actions" });
+    const showDragTime = (start, end, actual) => {
+      inspectedTime.style.visibility = "hidden";
+      dragTime.textContent = clock(start) + "–" + (end != null ? clock(end) : actual ? "active" : "?");
+      dragTime.hidden = false;
+    };
+    const clearDragTime = () => {
+      dragTime.hidden = true;
+      inspectedTime.style.visibility = "";
+    };
+    let updateDetailActions, updateMenuActions, closeMenu;
+    updateRoutineControls.push(() => {
+      updateDetailActions?.();
+      updateMenuActions?.();
+    });
     const view = host.createDiv({ cls: "sb-time-scroll" });
     const headings = view.createDiv({ cls: "sb-axis-row sb-time-head" });
     for (const label of ["UTC", "Plan", "Actual"]) headings.createEl("strong", { text: label });
     const grid = view.createDiv({ cls: "sb-axis-row sb-day" });
-    grid.style.height = day * scale + "px";
     const axis = grid.createDiv(), planLane = grid.createDiv({ cls: "sb-lane" }), actualLane = grid.createDiv({ cls: "sb-lane" });
     const planNotes = planLane.createDiv({ cls: "sb-lane-notes" });
     const actualNotes = actualLane.createDiv({ cls: "sb-lane-notes" });
     planLane.createDiv({ cls: "sb-create-strip" }).title = "Drag to add a planned block at any time";
     const actualStrip = actualLane.createDiv({ cls: "sb-create-strip" });
     actualStrip.title = "Drag to log a completed block";
+    let viewEnd = 0, nextTick = 0;
+    const extendTime = button("Show more time", () => {
+      extendTimeline(viewEnd + day);
+      requestedTimelineEnd = viewEnd;
+    });
+    bar.appendChild(extendTime);
+    function extendTimeline(end) {
+      viewEnd = Math.min(SB.MAX_CLOCK_MINUTE, Math.max(viewEnd, end));
+      grid.style.height = viewEnd * scale + "px";
+      while (nextTick <= viewEnd) {
+        const tick = axis.createDiv({ cls: "sb-hour", text: clock(nextTick) });
+        tick.style.top = nextTick * scale + "px";
+        nextTick += 60;
+      }
+      extendTime.disabled = viewEnd === SB.MAX_CLOCK_MINUTE;
+    }
+    const latest = [...plans, ...actuals].reduce((end, item) => Math.max(end, endMinute(item) ?? item.start), today ? minuteNow() : 0);
+    extendTimeline(Math.max(requestedTimelineEnd, day + 360, Math.ceil((latest + 60) / 60) * 60));
     const place = (el, start, end) => {
       el.style.top = start * scale + "px";
       el.style.height = Math.max(3, (end - start) * scale) + "px";
@@ -689,10 +760,9 @@ try {
     const label = (item, actual) => {
       const { start, end, entry } = item;
       let timing = clock(start) + "–" + (end == null ? actual ? "active" : "?" : clock(end));
-      const until = end ?? (actual && today ? minuteNow() : null);
+      const until = endMinute(item) ?? (actual && today ? minuteNow() : null);
       if (until != null) {
-        const spans = actual && entry.role === "context" ? SB.clockSpans(start, until) : [[start, until]];
-        const minutes = spans.reduce((sum, [from, to]) => sum + to - from, 0);
+        const minutes = until - start;
         if (minutes >= 0) {
           const hours = Math.floor(minutes / 60), rest = minutes % 60;
           const duration = hours ? hours + "h" + (rest ? rest + "m" : "") : rest + "m";
@@ -707,10 +777,6 @@ try {
       box.title = title;
       box.setAttribute("aria-label", title);
     };
-    for (let hour = 0; hour < 24; hour++) {
-      const tick = axis.createDiv({ cls: "sb-hour", text: clock(hour * 60) });
-      tick.style.top = hour * 60 * scale + "px";
-    }
     const linked = new Map();
     for (const a of actuals) {
       const id = plannedFor(a.entry)?.id;
@@ -720,13 +786,13 @@ try {
     }
     function timingStatus(item) {
       const matches = linked.get(item.entry.id) || [];
-      const current = today ? minuteNow() : selectedDate < moment().format("YYYY-MM-DD") ? day : 0;
+      const current = Math.max(0, minuteNow());
       if (!matches.length) return item.start < current ? "Missed start" : "";
       const notes = [];
       for (const a of matches) {
         if (a.start < item.start) notes.push("Started " + (item.start - a.start) + " min early");
         if (a.start > item.start) notes.push("Started " + (a.start - item.start) + " min late");
-        const end = a.end ?? current;
+        const end = endMinute(a) ?? current;
         if (a.end != null && item.end != null && end < item.end) notes.push("Ended " + (item.end - end) + " min early");
         if (item.end != null && end > item.end) notes.push((end - item.end) + " min over");
       }
@@ -741,7 +807,7 @@ try {
       box.setAttribute("data-mismatch", String(!!status));
     }
     function layout(items, lane, actual) {
-      const columns = [], boxes = new Map(), activeBoxes = [];
+      const columns = [], boxes = new Map(), mirrors = new Map(), activeBoxes = [];
       let cluster = [], clusterEnd = -1, maxColumns = 1;
       const finishCluster = () => {
         maxColumns = Math.max(maxColumns, columns.length);
@@ -752,12 +818,14 @@ try {
         columns.length = 0; cluster = [];
       };
       const segments = items.flatMap(item => {
-        const end = item.end ?? (actual ? (today ? minuteNow() : day) : item.start + 1);
-        const spans = actual && item.entry.role === "context" ? SB.clockSpans(item.start, end) : [[item.start, end]];
-        if (actual && item.end == null && end === 0 && item.start > 0 && item.entry.role === "context") spans.unshift([0, 0]);
-        return spans.map(([start, end]) => ({ item, start, end }));
+        const end = endMinute(item) ?? (actual ? Math.max(item.start, today ? minuteNow() : day) : item.start + 1);
+        const segments = [{ item, start: item.start, end }];
+        // Older wrapped ranges still appear alongside their early-morning neighbors.
+        if (actual && item.end > 0 && item.end < item.start && item.start < day)
+          segments.push({ item, start: 0, end: item.end, mirror: true });
+        return segments;
       });
-      for (const { item, start, end } of segments.sort((a, b) => a.start - b.start)) {
+      for (const { item, start, end, mirror } of segments.sort((a, b) => a.start - b.start)) {
         if (start >= clusterEnd) { finishCluster(); clusterEnd = -1; }
         let col = columns.findIndex(min => min <= start);
         if (col < 0) col = columns.length;
@@ -767,143 +835,182 @@ try {
         box.textContent = item.entry.body;
         if (actual) setBlockLabel(box, label(item, true));
         box.setAttribute("data-id", item.entry.id);
-        if (actual && item.end == null) activeBoxes.push({ box, item, start, grows: end !== day });
-        box.onclick = event => { if (event.detail === 0 || actual) inspect(item, actual); };
+        if (!actual || item.end != null) box.setAttribute("data-movable", "");
+        if (actual && item.end == null) activeBoxes.push({ box, item, start });
+        box.onclick = event => {
+          if (event.detail === 0 || actual && item.end == null) selectBlock(item, actual ? actualLane : planLane);
+        };
         box.oncontextmenu = event => {
           event.preventDefault(); event.stopPropagation();
           showBlockActions(item, actual);
         };
-        if (!actual) {
-          markTiming(item, box);
-          for (const edge of ["end", "start"]) {
-            const handle = box.createEl("span", { cls: "sb-edge sb-edge-" + edge });
-            handle.setAttribute("data-edge", edge);
-          }
+        if (!actual) markTiming(item, box);
+        const edges = mirror ? ["end"] : actual && item.end == null ? ["start"] : ["start", "end"];
+        for (const edge of edges) {
+          const handle = box.createEl("span", { cls: "sb-edge sb-edge-" + edge });
+          handle.setAttribute("data-edge", edge);
         }
-        boxes.set(item.entry.id, box);
+        (mirror ? mirrors : boxes).set(item.entry.id, box);
         cluster.push([box, col]); place(box, start, end);
       }
       finishCluster();
-      return { boxes, maxColumns, activeBoxes };
+      return { boxes, mirrors, maxColumns, activeBoxes };
     }
     const { boxes: planBoxes, maxColumns: planColumns } = layout(plans, planNotes, false);
     view.style.setProperty("--sb-plan-width", planColumns + "fr");
     const renderActuals = () => {
       actualNotes.empty();
-      const { activeBoxes, maxColumns: actualColumns } = layout(actuals, actualNotes, true);
+      const layoutResult = layout(actuals, actualNotes, true);
+      const { maxColumns: actualColumns } = layoutResult;
       view.style.setProperty("--sb-actual-width", actualColumns + "fr");
       // Let dense days scroll horizontally so concurrent blocks keep readable labels.
       const width = planColumns > 1 || actualColumns > 1 ? (4 + 8 * (planColumns + actualColumns)) + "em" : "";
       grid.style.minWidth = headings.style.minWidth = width;
-      return activeBoxes;
+      return layoutResult;
     };
-    let activeBoxes = renderActuals();
+    let actualLayout = renderActuals();
     function paintSelection() {
-      for (const [id, box] of planBoxes) box.setAttribute("aria-pressed", String(selected.has(id)));
+      for (const [id, box] of planBoxes) box.setAttribute("aria-pressed", String(selectedLane === planLane && selected.has(id)));
+      for (const [id, box] of [...actualLayout.boxes, ...actualLayout.mirrors])
+        box.setAttribute("aria-pressed", String(selectedLane === actualLane && selected.has(id)));
+    }
+    function selectBlock(item, lane) {
+      if (selectedLane !== lane || !selected.has(item.entry.id)) selected = new Set([item.entry.id]);
+      selectedLane = lane;
+      paintSelection();
+      inspect(item, lane === actualLane);
     }
     const setEnd = async item => {
       const value = await utcPicker(SB.clockMinute(item.start));
-      return value == null ? null : SB.timeMinutes(value);
+      return value == null ? null : SB.overnightEnd(item.start, SB.timeMinutes(value));
     };
     function showBlockActions(item, actual) {
+      closeMenu?.();
       const modal = document.createElement("dialog");
       modal.createEl("h3", { text: label(item, actual) });
       const actions = modal.createDiv({ cls: "sb-row" });
-      const close = () => { modal.close(); modal.remove(); };
-      const actionLabel = actual || linked.has(item.entry.id) ? "Continue now" : "Start now";
-      actions.appendChild(button(actionLabel, () => {
-        close();
-        return actual ? continueActual(item.entry) : start(item.entry);
-      }, actual ? !canContinue(item.entry) : isActive(item.entry)));
-      actions.appendChild(button("Edit time", () => {
-        close();
-        return editBlockTime(item, actual);
-      }));
+      const close = () => {
+        closeMenu = updateMenuActions = null;
+        modal.close(); modal.remove();
+      };
+      closeMenu = close;
+      updateMenuActions = addBlockActions(actions, modal, item, actual, close);
       actions.appendChild(button("Cancel", close));
       modal.addEventListener("cancel", event => { event.preventDefault(); close(); });
       document.body.appendChild(modal);
       modal.showModal();
     }
     async function editBlockTime(item, actual) {
-      if (actual && !item.entry.end) {
+      if (actual && item.end == null) {
         const value = await utcPicker(item.entry.start);
-        if (value != null) await saveActualTime(item.entry, value);
+        if (value != null) await saveActualRanges([{ id: item.entry.id, start: SB.timeMinutes(value), end: null }]);
         return;
       }
       const initial = clock(item.start) + "–" + (item.end == null ? "" : clock(item.end));
       const value = await textPicker("Edit UTC start and end (HH:MM–HH:MM)", initial);
       if (value == null || value === initial) return;
-      const match = value.match(/^([01]\d|2[0-3]):?([0-5]\d)\s*[-–]\s*([01]\d|2[0-3]|24):?([0-5]\d)$/);
-      if (!match) return new Notice("Enter a UTC range such as 09:03–09:47");
-      const startTime = match[1] + match[2], endTime = match[3] + match[4];
-      const start = SB.timeMinutes(startTime), end = SB.timeMinutes(endTime);
-      if (end > day || (!actual && end <= start))
-        return new Notice("Choose a later end within the supported UTC day");
-      if (actual) await saveActualTime(item.entry, startTime, endTime);
+      const match = value.match(/^(\d{2,3}):?([0-5]\d)\s*[-–]\s*(\d{2,3}):?([0-5]\d)$/);
+      if (!match) return new Notice("Enter a UTC range such as 23:30–25:15");
+      const startTime = match[1] + match[2];
+      const start = SB.timeMinutes(startTime), end = SB.overnightEnd(start, SB.timeMinutes(match[3] + match[4]));
+      if (end < start || (!actual && end === start)) return new Notice("Choose an end later than the start");
+      if (actual) await saveActualRanges([{ id: item.entry.id, start, end }]);
       else await save([{ id: item.entry.id, start, end }]);
     }
-    async function inspect(item, actual) {
-      detail.empty();
-      detail.createEl("strong", { text: label(item, actual) });
-      detail.appendChild(button("Edit time", () => editBlockTime(item, actual)));
+    function addBlockActions(row, panel, item, actual, dismiss) {
+      const add = (label, action, disabled) => row.appendChild(button(label, () => {
+        dismiss?.();
+        return action();
+      }, disabled));
+      const { entry } = item;
+      add("Edit time", () => editBlockTime(item, actual));
+      const deleteButton = add("Delete", () => deleteBlock(entry, actual));
+      let updateActive;
+      const update = () => {
+        deleteButton.disabled = deleteBlocked(entry, actual);
+        deleteButton.title = deleteButton.disabled ? "Pause the routine timer before deleting this block." : "";
+        updateActive?.();
+      };
       if (actual) {
+        add("Edit tags and comment", () => editBlock(entry));
         if (item.end == null) {
-          detail.appendChild(button("End", () => endOccurrence(item.entry), running(item.entry)));
-          detail.appendChild(button("Switch block", () => switchFrom(item.entry), running(item.entry)));
+          add("Choose tasks", () => chooseActualTasks(entry));
+          updateActive = addActiveActions(row, panel, entry, { ...activeActions, dismiss });
         } else {
-          detail.appendChild(button("Continue now", () => continueActual(item.entry), !canContinue(item.entry)));
+          add("Continue now", () => continueActual(entry), !canContinue(entry));
         }
-        return;
+        update();
+        return update;
       }
-      const status = timingStatus(item);
-      if (status) detail.createSpan({ text: status });
-      detail.appendChild(button("Start now", () => start(item.entry), isActive(item.entry)));
-      detail.appendChild(button("Move plan to now", async () => {
+      add(linked.has(entry.id) ? "Continue now" : "Start now", () => start(entry), isActive(entry));
+      add("Move plan to now", async () => {
         const end = item.end ?? await setEnd(item);
         if (end != null) {
           const start = minuteNow();
           if (end <= item.start) return new Notice("Choose an end later than the start");
-          await save([{ id: item.entry.id, start, end: start + end - item.start }]);
+          await save([{ id: entry.id, start, end: start + end - item.start }]);
         }
-      }, !today));
-      const pickerHost = detail.createDiv();
-      await addTaskPicker(pickerHost, item.entry, null, null, false, true);
+      }, !today);
+      addTaskPicker(panel.createDiv(), entry, null, null, false, true);
+      update();
+      return update;
+    }
+    function inspect(item, actual) {
+      detailActions.empty();
+      inspectedTime.textContent = label(item, actual);
+      const status = actual ? "" : timingStatus(item);
+      if (status) detailActions.createSpan({ text: status });
+      updateDetailActions = addBlockActions(detailActions, detailActions, item, actual);
     }
     let gesture = null;
-    const minuteAt = event => Math.max(0, Math.min(day, Math.round((event.clientY - grid.getBoundingClientRect().top) / scale)));
-    const edgesOf = items => items.flatMap(p => [p.start, p.end]).filter(Number.isFinite).sort((a, b) => a - b);
-    const planEdges = edgesOf(plans), actualEdges = edgesOf(actuals);
-    function snap(minute, edges) {
-      let result = Math.round(minute / 5) * 5, closest = 3;
+    const minuteAt = event => Math.max(0, Math.min(viewEnd, Math.round((event.clientY - grid.getBoundingClientRect().top) / scale)));
+    const edgesOf = items => items.flatMap(p => [p.start, p.end, endMinute(p)]).filter(Number.isFinite).sort((a, b) => a - b);
+    function nearbyEdge(minute, edges, min, max) {
+      let match, closest = 3;
       for (const edge of edges) {
         const distance = Math.abs(edge - minute);
-        if (distance < closest) { result = edge; closest = distance; }
+        if (edge >= min && edge <= max && distance < closest) { match = edge; closest = distance; }
       }
-      return result;
+      return match;
     }
-    const beginGesture = (event, lane, mode, item, edges) => {
-      const minute = minuteAt(event);
-      gesture = { lane, pointer: event.pointerId, origin: mode === "create" ? snap(minute, edges) : minute,
-        y: event.clientY, mode, item, edges, moved: false, changes: [] };
-      lane.setPointerCapture(event.pointerId);
-      event.preventDefault();
-    };
-    planLane.onpointerdown = event => {
-      if (gesture || event.button !== 0) return;
-      const id = event.target.closest("[data-id]")?.getAttribute("data-id");
-      const item = plans.find(p => p.entry.id === id);
-      const edge = event.target.getAttribute("data-edge");
-      const mode = region && (!item || !selected.has(id)) ? "region" : item ? edge || "move" : "create";
-      if (mode !== "region" && (!selected.has(id) || edge)) selected.clear();
-      if (item && mode !== "region") selected.add(id);
-      paintSelection();
-      beginGesture(event, planLane, mode, item, planEdges);
-    };
-    actualLane.onpointerdown = event => {
-      if (gesture || event.button !== 0 || event.target.closest("[data-id]")) return;
-      if (event.pointerType === "touch" && event.target !== actualStrip) return;
-      beginGesture(event, actualLane, "create", null, actualEdges);
-    };
+    function snap(minute, edges, min = 0, max = viewEnd) {
+      const bounded = Math.max(min, Math.min(max, minute));
+      const edge = nearbyEdge(bounded, edges, min, max);
+      if (edge != null) return edge;
+      const firstMark = Math.ceil(min / 5) * 5, lastMark = Math.floor(max / 5) * 5;
+      if (firstMark > lastMark) return bounded;
+      return Math.max(firstMark, Math.min(lastMark, Math.round(bounded / 5) * 5));
+    }
+    function moveDelta(g, group, delta) {
+      if (!delta) return 0;
+      const min = -Math.min(...group.map(p => p.start));
+      const max = viewEnd - Math.max(...group.map(p => endMinute(p) ?? p.start + 1));
+      const bounded = Math.max(min, Math.min(max, delta));
+      let correction, closest = 3;
+      for (const item of [g.item, ...group.filter(p => p !== g.item)]) {
+        for (const endpoint of [item.start, endMinute(item)]) {
+          if (endpoint == null) continue;
+          const edge = nearbyEdge(endpoint + bounded, g.edges, endpoint + min, endpoint + max);
+          if (edge != null && Math.abs(edge - endpoint - bounded) < closest) {
+            correction = edge - endpoint - bounded;
+            closest = Math.abs(correction);
+          }
+        }
+      }
+      const anchor = g.item.start;
+      return correction == null ? snap(anchor + bounded, [], anchor + min, anchor + max) - anchor : bounded + correction;
+    }
+    function previewBlock(item, start, end, actual) {
+      const boxes = actual ? actualLayout.boxes : planBoxes;
+      const displayedEnd = end ?? (actual ? Math.max(start, today ? minuteNow() : day) : start + 1);
+      place(boxes.get(item.entry.id), start, displayedEnd);
+      const mirror = actual && actualLayout.mirrors.get(item.entry.id);
+      if (mirror) {
+        const mirrorEnd = displayedEnd - day;
+        mirror.hidden = start >= day || mirrorEnd <= 0 || mirrorEnd >= start;
+        if (!mirror.hidden) place(mirror, 0, mirrorEnd);
+      }
+    }
     function preview(event) {
       const g = gesture;
       if (!g || g.pointer !== event.pointerId) return;
@@ -915,53 +1022,78 @@ try {
         g.overlay ??= g.lane.createDiv({ cls: "sb-range-preview" });
         g.range = { start: low, end: high };
         place(g.overlay, low, high);
-        if (g.mode === "create") {
-          g.timeLabel ??= g.overlay.createSpan({ cls: "sb-create-time" });
-          g.timeLabel.textContent = clock(low) + "–" + clock(high);
-          const nearTop = at < g.origin || at === 0;
-          g.timeLabel.style.top = nearTop ? "0" : "";
-          g.timeLabel.style.bottom = nearTop ? "" : "0";
-        } else {
-          selected = new Set(plans.filter(p => p.end != null && p.start >= low && p.end <= high).map(p => p.entry.id));
+        if (g.mode === "create") showDragTime(low, high, g.actual);
+        else {
+          selectedLane = g.lane;
+          selected = new Set(g.items.filter(p => p.end != null && p.start >= low && endMinute(p) <= high).map(p => p.entry.id));
           paintSelection();
         }
       } else {
-        const group = plans.filter(p => selected.has(p.entry.id));
+        const group = g.items.filter(p => selected.has(p.entry.id));
         let delta = at - g.origin;
-        if (g.mode === "move") delta = Math.max(-Math.min(...group.map(p => p.start)), Math.min(delta, day - Math.max(...group.map(p => p.end ?? p.start + 1))));
-        g.changes = group.map(p => {
-          let start = p.start, end = p.end;
+        if (g.mode === "move") delta = moveDelta(g, group, delta);
+        g.changes = group.flatMap(p => {
+          const originalEnd = endMinute(p);
+          let start = p.start, end = originalEnd;
           if (g.mode === "move") { start += delta; if (end != null) end += delta; }
-          else if (g.mode === "start") start = Math.min(at, (end ?? day) - 1);
-          else end = Math.max(at, start + 1);
-          place(planBoxes.get(p.entry.id), start, end ?? start + 1);
-          return { id: p.entry.id, start, end };
+          else if (g.mode === "start" && delta) {
+            const latestStart = end != null ? end - 1 : g.actual && today ? Math.max(start, minuteNow()) : viewEnd - 1;
+            start = snap(start + delta, g.edges, 0, latestStart);
+          } else if (g.mode === "end" && delta) end = snap(originalEnd == null ? at : originalEnd + delta, g.edges, start + 1);
+          previewBlock(p, start, end, g.actual);
+          if (p === g.item) showDragTime(start, end, g.actual);
+          return start === p.start && end === originalEnd ? [] : [{ id: p.entry.id, start, end }];
         });
       }
     }
-    const resetPreview = () => {
-      for (const p of plans) place(planBoxes.get(p.entry.id), p.start, p.end ?? p.start + 1);
-    };
-    for (const lane of [planLane, actualLane]) {
+    for (const [lane, items] of [[planLane, plans], [actualLane, actuals]]) {
+      const actual = lane === actualLane;
+      const resetPreview = () => { for (const p of items) previewBlock(p, p.start, endMinute(p), actual); };
+      lane.onpointerdown = event => {
+        if (gesture || event.button !== 0) return;
+        const box = event.target.closest("[data-id]");
+        const id = box?.getAttribute("data-id");
+        const item = items.find(p => p.entry.id === id);
+        const edge = event.target.getAttribute("data-edge");
+        if (actual && !edge && item?.end === null && (!region || selectedLane === lane && selected.has(id))) return;
+        if (actual && !region && !item && event.pointerType === "touch" && event.target !== actualStrip) return;
+        const isSelected = selectedLane === lane && selected.has(id);
+        const mode = edge || (region && !isSelected ? "region" : item ? "move" : "create");
+        if (mode !== "region") {
+          if (!isSelected || edge) selected.clear();
+          if (item) selected.add(id);
+          selectedLane = lane;
+          paintSelection();
+        }
+        const minute = minuteAt(event);
+        const edges = edgesOf(items.filter(p => !item || !selected.has(p.entry.id)));
+        gesture = { lane, actual, items, pointer: event.pointerId, origin: mode === "create" ? snap(minute, edges) : minute,
+          y: event.clientY, mode, item, edges, moved: false, changes: [] };
+        lane.setPointerCapture(event.pointerId);
+        event.preventDefault();
+      };
       lane.onpointermove = preview;
       lane.onlostpointercapture = () => {
         if (gesture?.lane !== lane) return;
         gesture.overlay?.remove(); gesture = null;
-        if (lane === planLane) resetPreview();
+        clearDragTime();
+        resetPreview();
       };
       lane.onpointerup = async event => {
         if (gesture?.lane !== lane || gesture.pointer !== event.pointerId) return;
         preview(event);
         const g = gesture;
         gesture = null; g.overlay?.remove(); lane.releasePointerCapture(event.pointerId);
-        if (lane === planLane) resetPreview();
-        if (!g.moved) { if (g.item) inspect(g.item, false); return; }
+        clearDragTime();
+        resetPreview();
+        if (!g.moved) { if (g.item) selectBlock(g.item, lane); return; }
         if (g.mode === "create" && g.range.start < g.range.end) {
           const body = await textPicker(lane === actualLane ? "Log completed block" : "New planned block");
           if (!body) return;
-          if (lane === actualLane) await recordActual({ body, ...g.range });
+          if (actual) await recordActual({ body, ...g.range });
           else await save([], { body, ...g.range });
         } else if (g.changes.length) {
+          if (actual) { await saveActualRanges(g.changes); return; }
           for (const change of g.changes.filter(c => c.end == null)) {
             change.end = await setEnd(change);
             if (change.end == null) return;
@@ -989,23 +1121,24 @@ try {
           today = false;
           line.remove();
           goToNow.remove();
-          renderActuals();
+          actualLayout = renderActuals();
+          paintSelection();
           for (const p of plans) markTiming(p, planBoxes.get(p.entry.id));
           stopClock();
           return;
         }
         const now = minuteNow();
         if (now === previousMinute) return;
+        if (now + 60 > viewEnd) extendTimeline(now + 360);
         if (previousMinute != null) {
           const previousCenter = Math.max(0, previousMinute * scale - view.clientHeight / 2);
           if (view.clientHeight && Math.abs(view.scrollTop - previousCenter) < 4) position(now);
-          if (now < previousMinute) activeBoxes = renderActuals();
         }
         previousMinute = now;
         line.style.top = now * scale + "px";
         for (const p of plans) markTiming(p, planBoxes.get(p.entry.id));
-        for (const { box, item, start, grows } of activeBoxes) {
-          if (grows) place(box, start, Math.max(start, now));
+        for (const { box, item, start } of actualLayout.activeBoxes) {
+          if (gesture?.mode !== "start" || gesture.item !== item) place(box, start, Math.max(start, now));
           setBlockLabel(box, label(item, true));
         }
       };
@@ -1035,8 +1168,9 @@ try {
         resumeClock();
         restoreNowIfReset();
       };
-      disposeTimeline = () => { observer?.disconnect(); stopClock(); };
+      disposeTimeline = () => { closeMenu?.(); observer?.disconnect(); stopClock(); };
     } else {
+      disposeTimeline = () => closeMenu?.();
       if (timelinePosition?.path === dailyPath) view.scrollTop = timelinePosition.top;
       else position(plans[0]?.start ?? actuals[0]?.start ?? 720);
       view.onscroll = () => { timelinePosition = { path: dailyPath, top: view.scrollTop }; };
@@ -1060,7 +1194,7 @@ try {
       if (!moment(value, "YYYY-MM-DD", true).isValid()) { dateInput.value = selectedDate; return; }
       dateInput.disabled = true;
       clearTimeout(embeddedCoordinator.saveTimer);
-      selectedDate = value; switchSource = null; timelinePosition = null;
+      selectedDate = value; switchSource = null; timelinePosition = null; requestedTimelineEnd = 0;
       taskPickerKey = null;
       await writeEmbeddedState(embeddedStateSnapshot());
       await enqueueEmbedded(async () => { selectDailyNote(); await render(); });
@@ -1140,9 +1274,17 @@ try {
     };
     const save = (changes, addition) => mutate(current => SB.editPlan(current, changes, addition));
     const recordActual = addition => mutate(current => SB.recordOccurrence(current, addition, categoryOf));
+    const deleteBlocked = (entry, actual) => active.some(e => (actual ? e.id === entry.id : plannedFor(e)?.id === entry.id) && running(e));
+    const deleteBlock = (entry, actual) => {
+      if (!window.confirm(`Delete this ${actual ? "Actual" : "Plan"} block?\n\n${entry.body}`)) return;
+      return mutate(current => {
+        if (deleteBlocked(entry, actual)) throw new Error("Pause this block's routine timer first");
+        return SB.deleteBlock(current, entry.id, actual);
+      });
+    };
     const endOccurrence = e => mutate(current => {
       if (running(e)) throw new Error("Pause this block's routine timer first");
-      return SB.finishOccurrence(current, e.id);
+      return SB.finishOccurrence(current, e.id, currentClock());
     });
     const activate = (target, source = null, occurrence = target.id ? { planId: target.id } : target) => {
       const category = categoryOf(target);
@@ -1154,7 +1296,7 @@ try {
       }
       return mutate(current => {
         if (source && running(source)) throw new Error("Pause this block's routine timer first");
-        const next = SB.beginOccurrence(current, occurrence, source?.id, new Date(), categoryOf);
+        const next = SB.beginOccurrence(current, occurrence, source?.id, currentClock(), categoryOf);
         switchSource = null;
         taskPickerKey = SB.activeOccurrences(next).at(-1)?.id;
         return next;
@@ -1167,10 +1309,12 @@ try {
       }
       selector.scrollIntoView?.({ block: "nearest", behavior: "smooth" });
     };
+    const activeActions = { endOccurrence, switchFrom: openSelector, running };
+    const actualTaskPickers = new Map();
     renderTimeline({ text, openPicker: () => openSelector(null), start: e => activate(e), isActive, save, recordActual,
       continueActual: e => activate(e, null, { actualId: e.id }), canContinue,
-      saveActualTime: (entry, start, end) => saveActualTime(entry, "start", start, end),
-      endOccurrence, switchFrom: openSelector, running, plannedFor });
+      saveActualRanges: changes => mutate(current => SB.editActualRanges(current, changes, categoryOf)),
+      activeActions, chooseActualTasks: entry => actualTaskPickers.get(entry.id)?.(), plannedFor, deleteBlock, deleteBlocked });
     const attachedRoutineKeys = new Set();
     if (state.mainChain.length || state.contexts.length) {
       root.createEl("h3", { text: "Active" });
@@ -1186,20 +1330,14 @@ try {
         Object.keys(embeddedRuns.states).filter(key => key.startsWith(`${routineKey}::`)).forEach(key => attachedRoutineKeys.add(key));
         const routineRunning = runningForRoutineKey(routineKey);
         if (categoryOf(e)) row.createSpan({ text: categoryOf(e) });
-        const switchButton = button("Switch block", () => openSelector(e), routineRunning);
-        row.appendChild(switchButton);
-        const endButton = button("End", () => endOccurrence(e), routineRunning);
-        row.appendChild(endButton);
-        const pauseHint = card.createDiv({ cls: "sb-muted", text: "Pause the routine timer before switching or ending this scheduled block." });
-        const updateControls = () => {
-          switchButton.disabled = endButton.disabled = running(e);
-          pauseHint.hidden = !switchButton.disabled;
-        };
-        updateRoutineControls.push(updateControls);
-        updateControls();
-        const progress = planned && SB.progressFor(planned, e, new Date());
+        updateRoutineControls.push(addActiveActions(row, card, e, activeActions));
+        const progress = planned && SB.progressFor(planned, e, currentClock());
         if (progress) { const bar = card.createDiv({ cls: "sb-progress" }); const fill = bar.createEl("i"); fill.style.width = `${progress.percent}%`; if (progress.overrun) card.createDiv({ text: `Overrun ${progress.overrun}m`, cls: "sb-error" }); }
-        await addTaskPicker(card, e, planned, routineKey, routineRunning);
+        const openTasks = await addTaskPicker(card, e, planned, routineKey, routineRunning);
+        actualTaskPickers.set(e.id, async () => {
+          await openTasks();
+          card.scrollIntoView?.({ block: "nearest", behavior: "smooth" });
+        });
         await addEmbeddedRoutine(card, evidences, routineKey, true);
       }
     }
@@ -1223,8 +1361,7 @@ try {
         const row = root.createEl("div", { cls: "sb-row sb-muted" }); row.createEl("span", { text: e.body });
         const planned = plannedFor(e);
         if (planned?.end) {
-          const minutes = value => Number(value.slice(0, 2)) * 60 + Number(value.slice(2));
-          const late = minutes(e.end) - minutes(planned.end);
+          const late = SB.overnightEnd(SB.timeMinutes(e.start), SB.timeMinutes(e.end)) - SB.overnightEnd(SB.timeMinutes(planned.start), SB.timeMinutes(planned.end));
           if (late > 0) row.createEl("span", { text: `Ended ${late}m late`, cls: "sb-error" });
         }
         const start = row.createEl("button", { text: e.start }); start.onclick = () => editTime(e, "start");
@@ -1238,10 +1375,10 @@ try {
     selector.createEl("h4", { text: "Upcoming / active blocks" });
     if (plan.start < 0) selector.createEl("div", { text: "Add a ## Plan section to the selected note.", cls: "sb-muted" });
     if (plan.revision) selector.createEl("div", { text: `Using plan revision: ${plan.revision.heading}`, cls: "sb-muted" });
-    const nowHHMM = SB.hhmm(new Date());
+    const nowMinute = SB.timeMinutes(currentClock());
     const modeAllows = x => x.role !== "boundary";
     const selectable = plan.entries.filter(x => modeAllows(x) && !x.superseded && (!hasOccurred(x) || isActive(x)));
-    const isPast = e => !isActive(e) && (selectedDate < moment().format("YYYY-MM-DD") || selectedDate === moment().format("YYYY-MM-DD") && e.start < nowHHMM);
+    const isPast = e => !isActive(e) && (selectedDate < moment().format("YYYY-MM-DD") || selectedDate === moment().format("YYYY-MM-DD") && SB.timeMinutes(e.start) < nowMinute);
     const renderChoice = async e => {
       const card = selector.createEl("div", { cls: "sb-card sb-indent" }); card.style.setProperty("--depth", e.indent / 2);
       const row = card.createEl("div", { cls: "sb-row" });
@@ -1263,7 +1400,7 @@ try {
       }
       row.appendChild(button(source ? "Switch here" : isPast(e) ? "Start late" : "Start", () => activate(e, source), isActive(e) || !!source && running(source)));
       await addTaskPicker(card, e, null, null, false, true);
-      const scheduledProgress = e.role === "context" && e.end ? SB.progressFor(e, null, new Date()) : null;
+      const scheduledProgress = e.role === "context" && e.end ? SB.progressFor(e, null, currentClock()) : null;
       if (scheduledProgress) { const bar = card.createDiv({ cls: "sb-progress" }); const fill = bar.createEl("i"); fill.style.width = `${scheduledProgress.percent}%`; }
     };
     for (const e of selectable.filter(e => !isPast(e))) await renderChoice(e);
