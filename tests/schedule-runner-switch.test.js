@@ -271,6 +271,34 @@ async function setup(running = false, note = initial, extraFiles = [], sessions 
   await restoredSnapLane.onpointerup(pointer(snapEnd, 571));
   assert.match(snapping.files.get(notePath), /0903-0932 Move me/);
 
+  time = '2026-09-29T12:03:00Z';
+  midday.localDate = '2026-09-29';
+  const crossSnap = await setup(false, '## Plan\n- 1103-1117 Planned ^p-cross\n## Actual\n- 0917-0943 Earlier ^a-earlier\n- 1003-1021 Recorded ^a-cross\n', [], null, midday);
+  const crossPlan = find(crossSnap.root, e => e['data-id'] === 'p-cross');
+  const crossActual = find(crossSnap.root, e => e['data-id'] === 'a-cross');
+  const crossPlanLane = crossPlan.parent.parent, crossActualLane = crossActual.parent.parent;
+  const previewSnap = (lane, target, from, to, expected) => {
+    lane.onpointerdown(pointer(target, from));
+    lane.onpointermove(pointer(target, to));
+    assert.equal(dragLabel(crossSnap.root).textContent, expected);
+    lane.onlostpointercapture();
+  };
+  previewSnap(crossPlanLane, find(crossPlanLane, e => e.cls === 'sb-create-strip'), 604, 722, '10:03–12:03');
+  previewSnap(crossActualLane, find(crossActualLane, e => e.cls === 'sb-create-strip'), 678, 722, '11:17–12:03');
+  previewSnap(crossActualLane, find(crossActualLane, e => e.cls === 'sb-create-strip'), 582, 589, '09:43–09:50');
+  previewSnap(crossActualLane, crossActual, 610, 670, '11:03–11:21');
+  previewSnap(crossPlanLane, crossPlan, 670, 715, '11:49–12:03');
+  previewSnap(crossPlanLane, find(crossPlan, e => e['data-edge'] === 'start'), 663, 622, '10:21–11:17');
+  previewSnap(crossActualLane, find(crossActual, e => e['data-edge'] === 'end'), 621, 662, '10:03–11:03');
+  const crossEnd = find(crossActual, e => e['data-edge'] === 'end');
+  crossActualLane.onpointerdown(pointer(crossEnd, 621));
+  crossActualLane.onpointermove(pointer(crossEnd, 722));
+  assert.equal(dragLabel(crossSnap.root).textContent, '10:03–12:03');
+  time = '2026-09-29T12:04:00Z';
+  crossSnap.tick();
+  await crossActualLane.onpointerup(pointer(crossEnd, 723));
+  assert.match(crossSnap.files.get(notePath), /1003-1204 Recorded/);
+
   const night = await setup(false, '## Plan\n- 2330-2355 Late ^p-late\n');
   const nightGrid = find(night.root, e => e.cls === 'sb-axis-row sb-day');
   const initialHeight = Number.parseInt(nightGrid.style.height);

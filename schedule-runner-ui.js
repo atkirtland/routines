@@ -965,6 +965,7 @@ try {
     let gesture = null;
     const minuteAt = event => Math.max(0, Math.min(viewEnd, Math.round((event.clientY - grid.getBoundingClientRect().top) / scale)));
     const edgesOf = items => items.flatMap(p => [p.start, p.end, endMinute(p)]).filter(Number.isFinite).sort((a, b) => a - b);
+    const withNow = edges => today && selectedDate === moment().format("YYYY-MM-DD") ? [...edges, minuteNow()] : edges;
     function nearbyEdge(minute, edges, min, max) {
       let match, closest = 3;
       for (const edge of edges) {
@@ -981,7 +982,7 @@ try {
       if (firstMark > lastMark) return bounded;
       return Math.max(firstMark, Math.min(lastMark, Math.round(bounded / 5) * 5));
     }
-    function moveDelta(g, group, delta) {
+    function moveDelta(g, group, delta, edges) {
       if (!delta) return 0;
       const min = -Math.min(...group.map(p => p.start));
       const max = viewEnd - Math.max(...group.map(p => endMinute(p) ?? p.start + 1));
@@ -990,7 +991,7 @@ try {
       for (const item of [g.item, ...group.filter(p => p !== g.item)]) {
         for (const endpoint of [item.start, endMinute(item)]) {
           if (endpoint == null) continue;
-          const edge = nearbyEdge(endpoint + bounded, g.edges, endpoint + min, endpoint + max);
+          const edge = nearbyEdge(endpoint + bounded, edges, endpoint + min, endpoint + max);
           if (edge != null && Math.abs(edge - endpoint - bounded) < closest) {
             correction = edge - endpoint - bounded;
             closest = Math.abs(correction);
@@ -1014,7 +1015,8 @@ try {
     function preview(event) {
       const g = gesture;
       if (!g || g.pointer !== event.pointerId) return;
-      const at = g.mode === "create" ? snap(minuteAt(event), g.edges) : minuteAt(event);
+      const edges = withNow(g.edges);
+      const at = g.mode === "create" ? snap(minuteAt(event), edges) : minuteAt(event);
       g.moved ||= Math.abs(event.clientY - g.y) >= 3;
       if (!g.moved) return;
       const low = Math.min(at, g.origin), high = Math.max(at, g.origin);
@@ -1031,15 +1033,15 @@ try {
       } else {
         const group = g.items.filter(p => selected.has(p.entry.id));
         let delta = at - g.origin;
-        if (g.mode === "move") delta = moveDelta(g, group, delta);
+        if (g.mode === "move") delta = moveDelta(g, group, delta, edges);
         g.changes = group.flatMap(p => {
           const originalEnd = endMinute(p);
           let start = p.start, end = originalEnd;
           if (g.mode === "move") { start += delta; if (end != null) end += delta; }
           else if (g.mode === "start" && delta) {
             const latestStart = end != null ? end - 1 : g.actual && today ? Math.max(start, minuteNow()) : viewEnd - 1;
-            start = snap(start + delta, g.edges, 0, latestStart);
-          } else if (g.mode === "end" && delta) end = snap(originalEnd == null ? at : originalEnd + delta, g.edges, start + 1);
+            start = snap(start + delta, edges, 0, latestStart);
+          } else if (g.mode === "end" && delta) end = snap(originalEnd == null ? at : originalEnd + delta, edges, start + 1);
           previewBlock(p, start, end, g.actual);
           if (p === g.item) showDragTime(start, end, g.actual);
           return start === p.start && end === originalEnd ? [] : [{ id: p.entry.id, start, end }];
@@ -1066,8 +1068,9 @@ try {
           paintSelection();
         }
         const minute = minuteAt(event);
-        const edges = edgesOf(items.filter(p => !item || !selected.has(p.entry.id)));
-        gesture = { lane, actual, items, pointer: event.pointerId, origin: mode === "create" ? snap(minute, edges) : minute,
+        // Prefer the current column when two endpoints are equally close.
+        const edges = [...edgesOf(items.filter(p => !item || !selected.has(p.entry.id))), ...edgesOf(actual ? plans : actuals)];
+        gesture = { lane, actual, items, pointer: event.pointerId, origin: mode === "create" ? snap(minute, withNow(edges)) : minute,
           y: event.clientY, mode, item, edges, moved: false, changes: [] };
         lane.setPointerCapture(event.pointerId);
         event.preventDefault();
