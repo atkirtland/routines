@@ -152,6 +152,27 @@ async function setup(running = false, note = initial, extraFiles = [], sessions 
   assert(S.validateActualIntervals(overnightNote).ok);
   assert(!find(overnight.root, e => e['aria-label'] === 'Intentional category'));
 
+  const bedtimeNote = '## Plan\n- 2300- z Sleep ^p-sleep\n## Actual\n- 2330- z Sleep ^a-sleep-1\n';
+  const wakeNote = '## Plan\n- 0700-0800 p Morning ^p-morning\n## Actual\n- 0715- p Morning ^a-morning-1\n';
+  const sleep = await setup(false, bedtimeNote);
+  assert.match(find(sleep.root, e => e['data-id'] === 'p-sleep').title, /23:00–\?/);
+  assert.match(find(sleep.root, e => e['data-id'] === 'a-sleep-1').title, /23:30–active/);
+  assert(find(sleep.root, e => e.text === 'Active'));
+  sleep.files.set('2026-09-30.md', wakeNote);
+  await sleep.rerun();
+  assert.match(find(sleep.root, e => e['data-id'] === 'p-sleep').title, /23:00–31:00 \(8h\)/);
+  assert.match(find(sleep.root, e => e['data-id'] === 'a-sleep-1').title, /23:30–31:15 \(7h45m\)/);
+  assert(!find(sleep.root, e => e.text === 'Active'));
+  assert(find(sleep.root, e => e.text === 'Recently ended'));
+  await byLabel(sleep.root, 'Time analysis').onclick();
+  const sleepBar = find(sleep.root, e => e.cls === 'sb-analysis-bar');
+  assert.match(sleepBar.title, /2026-09-29 · 23:30–31:15 · 7h 45m/);
+  assert.equal(sleepBar['data-provisional'], 'false');
+  assert.equal(sleep.files.get(notePath), bedtimeNote, 'Inferred sleep ends leave the source range open');
+  sleep.files.set('2026-09-30.md', wakeNote.replace('0715-', '0730-'));
+  await byLabel(sleep.root, 'Refresh').onclick();
+  assert.match(find(sleep.root, e => e.cls === 'sb-analysis-bar').title, /23:30–31:30 · 8h 0m/);
+
   const modeConfig = JSON.stringify({
     groups: { intentional: { members: ["w", "p"], exclusive: true, analysisRow: true, colorPriority: 1 } },
     modes: {

@@ -360,7 +360,7 @@
     for (const [id, count] of counts) if (count > 1) errors.push(`Duplicate block ID '^${id}'`);
     return { text: repairedText, changed: assigned.length > 0, assigned, errors };
   }
-  function actualState(text) {
+  function actualState(text, nextDay) {
     const s = parseSection(text, "Actual"), activeMain = [], contexts = [];
     for (const e of s.entries) {
       if (e.role === "context" && !e.end) contexts.push(e);
@@ -370,7 +370,10 @@
         activeMain.push(e);
       }
     }
-    return { section: s, mainChain: activeMain, mainLeaf: activeMain.at(-1) || null, contexts };
+    const inferred = nextDay && actualIntervals(text, nextDay).find(item => item.inferredEnd);
+    const mainChain = inferred ? activeMain.filter(entry => entry.line !== inferred.entry.line) : activeMain;
+    return { section: s, mainChain, mainLeaf: mainChain.at(-1) || null,
+      contexts: inferred ? contexts.filter(entry => entry.line !== inferred.entry.line) : contexts };
   }
   const hhmm = d => `${String(d.getUTCHours()).padStart(2,"0")}${String(d.getUTCMinutes()).padStart(2,"0")}`;
   const timeMinutes = value => Number(value.slice(0, -2)) * 60 + Number(value.slice(-2));
@@ -489,10 +492,15 @@
     }
     return completed;
   }
-  function editActualTime(text, entryLine, edge, value, newEnd, categoryOf) {
+  function editActualTime(text, entryLine, edge, value, newEnd, categoryOf, nextDay) {
     if (!new RegExp(`^${TIME}$`).test(value)) throw new Error("Use a valid UTC HHMM time");
     const state = actualState(text), entry = state.section.entries.find(e => e.line === entryLine);
     if (!entry) throw new Error("Actual entry no longer exists");
+    const inferred = nextDay && actualIntervals(text, nextDay).find(item => item.entry.line === entryLine && item.inferredEnd);
+    if (inferred && edge === "end") {
+      return editActualRanges(text, [{ id: entry.id, start: inferred.start,
+        end: overnightEnd(inferred.start, timeMinutes(value)) }], categoryOf, nextDay);
+    }
     const lines = state.section.lines.slice();
     if (edge === "end" && entry.role !== "context") throw new Error("Only context entries have editable inline end times");
     if (edge === "start") {
@@ -506,7 +514,7 @@
         throw new Error("Choose a valid end for a completed block");
       lines[entry.line] = lines[entry.line].replace(new RegExp(`(${TIME})-${TIME}`), `$1-${newEnd}`);
     }
-    const result = lines.join(lineEnding(text)), validation = validateActualIntervals(result, categoryOf, new Set([entry.id]));
+    const result = lines.join(lineEnding(text)), validation = validateActualIntervals(result, categoryOf, new Set([entry.id]), nextDay);
     if (!validation.ok) throw new Error(validation.errors[0]);
     return result;
   }
@@ -529,7 +537,7 @@
     const start = prefix[0].length;
     return line.slice(0, start) + body + line.slice(start + entry.body.length);
   }
-  function editActualBody(text, entryLine, changes, categoryOf = entry => entry.category) {
+  function editActualBody(text, entryLine, changes, categoryOf = entry => entry.category, nextDay) {
     const state = actualState(text), entry = state.section.entries.find(e => e.line === entryLine);
     if (!entry || entry.role === "boundary") throw new Error("Actual entry no longer exists");
     const clean = value => String(value ?? "").replace(/\s+/g, " ").trim();
@@ -545,19 +553,20 @@
     lines[entry.line] = replaceEntryBody(original, entry, body);
     const result = lines.join(lineEnding(text));
     if (JSON.stringify(categoryOf(entry)) !== JSON.stringify(categoryOf({ ...entry, body }))) {
-      const validation = validateActualIntervals(result, categoryOf, new Set([entry.id]));
+      const validation = validateActualIntervals(result, categoryOf, new Set([entry.id]), nextDay);
       if (!validation.ok) throw new Error(validation.errors[0]);
     }
     return result;
   }
-  function actualIntervals(text) {
+  function actualIntervals(text, nextDay) {
     const section = parseSection(text, "Actual"), entries = section.entries;
-    return entries.map((entry, index) => {
+    const intervals = entries.map((entry, index) => {
       if (entry.role === "boundary") return null;
       if (entry.role === "context") return { entry, start: timeMinutes(entry.start), end: entry.end ? timeMinutes(entry.end) : null };
       const boundary = entries.slice(index + 1).find(candidate => candidate.role !== "context" && candidate.indent <= entry.indent);
       return { entry, start: timeMinutes(entry.start), end: boundary ? timeMinutes(boundary.start) : null, boundaryLine: boundary?.line };
     }).filter(Boolean);
+    return inferSleepEnd(intervals, nextDay, "Actual");
   }
   // Modes and analysis share the same tag rules as the calendar.
   function splitTags(tags) {
@@ -566,6 +575,26 @@
   function entryTags(entry) {
     const token = entry.body?.trim().split(/\s+/, 1)[0] || "";
     return token.startsWith("[[") || token.startsWith('"') ? "" : token;
+  }
+  const isSleepEntry = entry => splitTags(entryTags(entry)).includes("z");
+  // An open final sleep block belongs to the note on which it began. Its
+  // endpoint is the earliest activity in the corresponding next-day section.
+  function inferSleepEnd(intervals, nextDay, section) {
+    if (!nextDay?.text || !intervals.length) return intervals;
+    const next = parseSection(nextDay.text, section).entries.filter(entry =>
+      entry.role !== "boundary" && (section !== "Plan" || !entry.superseded));
+    if (!next.length) return intervals;
+    const end = DAY_MINUTES + Math.min(...next.map(entry => timeMinutes(entry.start)));
+    if (end > MAX_CLOCK_MINUTE) return intervals;
+    // Extended-hour entries after the next morning belong after the sleep.
+    const last = intervals.filter(item => item.start < end)
+      .reduce((latest, item) => !latest || item.start >= latest.start ? item : latest, null);
+    if (last && last.end == null && !last.entry.parent &&
+        (nextDay.isSleep || isSleepEntry)(last.entry)) {
+      last.end = end;
+      last.inferredEnd = true;
+    }
+    return intervals;
   }
   function compileModes(config) {
     const source = config?.modes ?? config ?? {};
@@ -618,8 +647,8 @@
     }
     return null;
   }
-  function analysisRecords(text, date, openEnd = null) {
-    return actualIntervals(text).flatMap(({ entry, start, end }) => {
+  function analysisRecords(text, date, openEnd = null, nextDay) {
+    return actualIntervals(text, nextDay).flatMap(({ entry, start, end }) => {
       const provisional = end == null;
       const finish = provisional ? openEnd : overnightEnd(start, end);
       if (finish == null || finish < start || (provisional && finish === start)) return [];
@@ -658,8 +687,8 @@
       return { date, blocks, lanes: Math.max(1, ends.length) };
     });
   }
-  function editActualRanges(text, changes, categoryOf) {
-    const before = actualIntervals(text);
+  function editActualRanges(text, changes, categoryOf, nextDay) {
+    const before = actualIntervals(text, nextDay);
     const byId = new Map(before.map(item => [item.entry.id, item]));
     const edited = new Set(changes.map(change => change.id));
     const boundaries = new Set(before.filter(item => !edited.has(item.entry.id)).map(item => item.boundaryLine));
@@ -683,7 +712,7 @@
       });
     }
     const result = lines.join(lineEnding(text));
-    const validation = validateActualIntervals(result, categoryOf, edited);
+    const validation = validateActualIntervals(result, categoryOf, edited, nextDay);
     if (!validation.ok) throw new Error(validation.errors[0]);
     return result;
   }
@@ -691,10 +720,10 @@
     if (!Number.isInteger(minute) || minute < 0 || minute > MAX_CLOCK_MINUTE) throw new Error("Choose a valid UTC time");
     return String(Math.floor(minute / 60)).padStart(2, "0") + String(minute % 60).padStart(2, "0");
   }
-  function planIntervals(text) {
+  function planIntervals(text, nextDay) {
     const entries = parseSection(text, "Plan").entries.filter(e => !e.superseded);
     const enclosing = [];
-    return entries.flatMap((entry, index) => {
+    const intervals = entries.flatMap((entry, index) => {
       while (enclosing.length && enclosing.at(-1).entry.indent >= entry.indent) enclosing.pop();
       if (entry.role === "boundary") return [];
       const start = timeMinutes(entry.start);
@@ -708,13 +737,15 @@
       enclosing.push(interval);
       return [interval];
     });
+    return inferSleepEnd(intervals, nextDay, "Plan");
   }
   function rangeText(start, end) {
     if (end == null || end <= start) throw new Error("Choose an end later than the start");
     return clockMinute(start) + "-" + clockMinute(end);
   }
   function writePlanRange(lines, entry, start, end) {
-    lines[entry.line] = lines[entry.line].replace(new RegExp(`^(\\s*[-*+]\\s+)${TIME}(?:-(?:${TIME})?)?`), (_, prefix) => prefix + rangeText(start, end));
+    const times = end == null ? clockMinute(start) + "-" : rangeText(start, end);
+    lines[entry.line] = lines[entry.line].replace(new RegExp(`^(\\s*[-*+]\\s+)${TIME}(?:-(?:${TIME})?)?`), (_, prefix) => prefix + times);
   }
   // Changing a legacy row can remove an implicit boundary for its neighbors.
   function preservePlanSpans(lines, before, edited) {
@@ -731,7 +762,7 @@
       }
     }
   }
-  function editPlan(text, changes, addition = null) {
+  function editPlan(text, changes, addition = null, isSleep = isSleepEntry) {
     const newline = text.includes("\r\n") ? "\r\n" : "\n";
     if (addition && !/^##\s+Plan\s*$/mi.test(text)) text += newline + "## Plan" + newline;
     const section = parseSection(text, "Plan"), lines = section.lines;
@@ -741,6 +772,7 @@
       const item = before.find(i => i.entry.id === change.id);
       if (!item) throw new Error("The current plan changed. Refresh and try again.");
       if ("start" in change) {
+        if (change.end == null && !isSleep(item.entry)) throw new Error("Choose an end later than the start");
         writePlanRange(lines, item.entry, change.start, change.end);
         edited.add(change.id);
       }
@@ -756,7 +788,8 @@
       let at = section.end;
       const firstLine = (section.revision?.line ?? section.start) + 1;
       while (at > firstLine && !lines[at - 1].trim()) at--;
-      lines.splice(at, 0, "- " + rangeText(addition.start, addition.end) + " " + body + categoryMarker(addition.category) + " ^" + randomBlockId("p", text));
+      const times = addition.end == null && isSleep({ body }) ? clockMinute(addition.start) + "-" : rangeText(addition.start, addition.end);
+      lines.splice(at, 0, "- " + times + " " + body + categoryMarker(addition.category) + " ^" + randomBlockId("p", text));
       if (/^\s*[-*+]\s+/.test(lines[firstLine])) lines.splice(firstLine, 0, "");
     }
     return lines.join(newline);
@@ -786,8 +819,8 @@
     if (/[\s%]/u.test(category)) throw new Error("Use a category code without spaces or %");
     return " %%intent:" + category + "%%";
   }
-  function activeOccurrences(text) {
-    const state = actualState(text);
+  function activeOccurrences(text, nextDay) {
+    const state = actualState(text, nextDay);
     return [...state.mainChain, ...state.contexts];
   }
   function planForOccurrence(section, entry) {
@@ -797,8 +830,8 @@
     return matches.find(e => !e.superseded) || matches.at(-1) || null;
   }
   const occurrenceRoot = id => id?.replace(/-c\d+$/, "");
-  function finishOccurrence(text, id, now = new Date()) {
-    const entry = activeOccurrences(text).find(e => e.id === id);
+  function finishOccurrence(text, id, now = new Date(), nextDay) {
+    const entry = activeOccurrences(text, nextDay).find(e => e.id === id);
     if (!entry) throw new Error("This occurrence is no longer active");
     const time = typeof now === "string" ? now : hhmm(now);
     if (timeMinutes(entry.start) >= DAY_MINUTES && timeMinutes(time) < timeMinutes(entry.start))
@@ -818,7 +851,7 @@
     }
     return lines.join(lineEnding(text));
   }
-  function beginOccurrence(text, target, sourceId = null, now = new Date(), categoryOf = entry => entry.category) {
+  function beginOccurrence(text, target, sourceId = null, now = new Date(), categoryOf = entry => entry.category, nextDay) {
     let plan = null;
     let origin = null;
     if (target.planId) {
@@ -833,7 +866,7 @@
     const body = (entry.body ?? "").trim();
     if (!body || /[\r\n]/.test(body)) throw new Error("Enter a single-line block description");
     const category = categoryOf(entry);
-    const active = activeOccurrences(text);
+    const active = activeOccurrences(text, nextDay);
     if (plan && active.some(e => e.id?.match(/^a-(.+)-\d+$/)?.[1] === slug(plan.id))) throw new Error("This block is already active");
     if (origin && !plan && active.some(e => occurrenceRoot(e.id) === occurrenceRoot(origin.id))) throw new Error("This block is already active");
     for (const running of active) {
@@ -841,7 +874,7 @@
       const conflict = categoryConflict(category, categoryOf(running));
       if (conflict) throw new Error(`End the active ${conflict.group} category before starting this one`);
     }
-    const base = sourceId ? finishOccurrence(text, sourceId, now) : text;
+    const base = sourceId ? finishOccurrence(text, sourceId, now, nextDay) : text;
     let id;
     if (plan) {
       id = "a-" + slug(plan.id) + "-" + nextOccurrence(base, plan.id);
@@ -872,12 +905,12 @@
     const other = overlapSpans(second);
     return overlapSpans(first).some(([a, b]) => other.some(([c, d]) => a < (d ?? Infinity) && c < (b ?? Infinity)));
   };
-  function recordOccurrence(text, { body, start, end }, categoryOf = entry => entry.category) {
+  function recordOccurrence(text, { body, start, end }, categoryOf = entry => entry.category, nextDay) {
     body = body.trim();
     if (!body || /[\r\n]/.test(body)) throw new Error("Enter a single-line block description");
     const id = randomBlockId("a", text);
     const result = appendActual(text, `- ${rangeText(start, end)} ${body} ^${id}`);
-    const intervals = actualIntervals(result);
+    const intervals = actualIntervals(result, nextDay);
     const recorded = intervals.pop();
     const category = categoryOf(recorded.entry);
     for (const other of intervals) {
@@ -886,8 +919,8 @@
     }
     return result;
   }
-  function validateActualIntervals(text, categoryOf = entry => entry.category, edited = null) {
-    const intervals = actualIntervals(text), errors = [];
+  function validateActualIntervals(text, categoryOf = entry => entry.category, edited = null, nextDay) {
+    const intervals = actualIntervals(text, nextDay), errors = [];
     const categories = intervals.map(item => [item, categoryOf(item.entry)])
       .filter(([, category]) => Object.keys(categoryMap(category)).length);
     for (const [index, [item, category]] of categories.entries()) {

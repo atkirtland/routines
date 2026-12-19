@@ -45,6 +45,7 @@ try {
     },
   });
   const exclusiveGroups = modes.groups.filter(group => group.exclusive);
+  const isSleep = entry => SB.matchingModes(modes, SB.entryTags(entry)).some(mode => mode.name === "z");
   function categoryOf(entry) {
     return SB.groupCategories(modes, SB.entryTags(entry), entry.category, exclusiveGroups);
   }
@@ -248,7 +249,7 @@ try {
       const fresh = SB.actualState(current).section.entries.find(item => item.id === entry.id && item.line === entry.line)
         || SB.actualState(current).section.entries.find(item => entry.id && item.id === entry.id);
       if (!fresh) throw new Error("This block no longer exists.");
-      const after = SB.editActualBody(current, fresh.line, changes, categoryOf);
+      const after = SB.editActualBody(current, fresh.line, changes, categoryOf, await readNextDay(selectedDate));
       if (after !== current) await write(current, after);
     } catch (x) { new Notice(x.message); }
   };
@@ -606,9 +607,10 @@ try {
         try {
           if (dailyPath !== pickerPath) throw new Error("The selected daily note changed");
           let before = await app.vault.read(file);
+          const nextDay = await readNextDay(selectedDate);
           const lookup = text => forPlan
             ? SB.parseSection(text, "Plan").entries.find(item => !item.superseded && item.id === entry.id)
-            : SB.activeOccurrences(text).find(item => item.id === entry.id);
+            : SB.activeOccurrences(text, nextDay).find(item => item.id === entry.id);
           const checkEntry = text => {
             const fresh = lookup(text);
             if (!fresh || fresh.body !== entry.body) throw new Error("This block changed. Reopen the task picker.");
@@ -724,8 +726,8 @@ try {
   });
 
   let timelinePosition = null, requestedTimelineEnd = 0, restoreNowAfterAttach, disposeTimeline;
-  function renderTimeline({ panel, text, openPicker, start, isActive, continueActual, canContinue, save, recordActual, saveActualRanges, activeActions, chooseActualTasks, plannedFor, deleteBlock, deleteBlocked }) {
-    const plans = SB.planIntervals(text), actuals = SB.actualIntervals(text);
+  function renderTimeline({ panel, text, nextDay, openPicker, start, isActive, continueActual, canContinue, save, recordActual, saveActualRanges, activeActions, chooseActualTasks, plannedFor, deleteBlock, deleteBlocked }) {
+    const plans = SB.planIntervals(text, nextDay), actuals = SB.actualIntervals(text, nextDay);
     let today = selectedDate === moment().format("YYYY-MM-DD");
     const minuteNow = () => minuteOnDate(selectedDate);
     const scale = 2, day = SB.DAY_MINUTES;
@@ -945,11 +947,15 @@ try {
         if (value != null) await saveActualRanges([{ id: item.entry.id, start: SB.timeMinutes(value), end: null }]);
         return;
       }
-      const initial = clock(item.start) + "–" + (item.end == null ? "" : clock(item.end));
-      const value = await textPicker("Edit UTC start and end (HH:MM–HH:MM)", initial);
+      const openPlan = !actual && isSleep(item.entry);
+      const initial = clock(item.start) + "–" + (item.end == null || openPlan && item.inferredEnd ? "" : clock(item.end));
+      const value = await textPicker(openPlan ? "Edit UTC sleep range (HH:MM–HH:MM or HH:MM–)" : "Edit UTC start and end (HH:MM–HH:MM)", initial);
       if (value == null || value === initial) return;
-      const match = value.match(/^(\d{2,3}):?([0-5]\d)\s*[-–]\s*(\d{2,3}):?([0-5]\d)$/);
-      if (!match) return new Notice("Enter a UTC range such as 23:30–25:15");
+      const match = value.match(/^(\d{2,3}):?([0-5]\d)\s*[-–]\s*(?:(\d{2,3}):?([0-5]\d))?$/);
+      if (match && !match[3] && openPlan) {
+        return save([{ id: item.entry.id, start: SB.timeMinutes(match[1] + match[2]), end: null }]);
+      }
+      if (!match?.[3]) return new Notice("Enter a UTC range such as 23:30–25:15");
       const startTime = match[1] + match[2];
       const start = SB.timeMinutes(startTime), end = SB.overnightEnd(start, SB.timeMinutes(match[3] + match[4]));
       if (end < start || (!actual && end === start)) return new Notice("Choose an end later than the start");
@@ -985,6 +991,8 @@ try {
       add(linked.has(entry.id) ? "Continue now" : "Start now", () => start(entry), isActive(entry));
       add("Move plan to now", async () => {
         if (!canEditTime()) return;
+        if (isSleep(entry) && (item.inferredEnd || item.end == null))
+          return save([{ id: entry.id, start: minuteNow(), end: null }]);
         const end = item.end ?? await setEnd(item);
         if (end != null) {
           const start = minuteNow();
@@ -1144,6 +1152,7 @@ try {
         } else if (g.changes.length) {
           if (actual) { await saveActualRanges(g.changes); return; }
           for (const change of g.changes.filter(c => c.end == null)) {
+            if (isSleep(g.items.find(item => item.entry.id === change.id).entry)) continue;
             change.end = await setEnd(change);
             if (change.end == null) return;
           }
@@ -1240,6 +1249,11 @@ try {
     value.setUTCDate(value.getUTCDate() + days);
     return value.toISOString().slice(0, 10);
   };
+  async function readNextDay(date) {
+    const path = pathForDate(addAnalysisDays(date, 1));
+    const target = app.vault.getAbstractFileByPath(path);
+    return { text: target ? await app.vault.read(target) : null, isSleep };
+  }
   const validAnalysisDate = date => /^\d{4}-\d{2}-\d{2}$/.test(date) && Number.isFinite(Date.parse(`${date}T00:00:00Z`)) && addAnalysisDays(date, 0) === date;
   function analysisTable(host, headings) {
     const wrapper = host.createDiv({ cls: "sb-analysis-scroll" });
@@ -1349,18 +1363,25 @@ try {
       const first = from.value < to.value ? from.value : to.value;
       const last = from.value < to.value ? to.value : from.value;
       content.createDiv({ cls: "sb-muted", text: "Loading activity records…" });
-      const range = [], data = [], paths = new Map();
+      const range = [], data = [], paths = new Map(), notes = new Map();
+      const readDay = async date => {
+        if (!notes.has(date)) {
+          const path = pathForDate(date), target = app.vault.getAbstractFileByPath(path);
+          paths.set(path, stamp(path));
+          notes.set(date, target ? await app.vault.read(target) : null);
+        }
+        return notes.get(date);
+      };
       const today = moment().format("YYYY-MM-DD"), now = new Date();
       try {
         for (let date = first; ; date = addAnalysisDays(date, 1)) {
           if (revision !== analysisRevision) return;
           range.push(date);
-          const path = pathForDate(date), target = app.vault.getAbstractFileByPath(path);
-          paths.set(path, stamp(path));
-          if (target) {
-            const text = await app.vault.read(target);
+          const path = pathForDate(date), text = await readDay(date);
+          if (text != null) {
+            const nextDay = { text: await readDay(addAnalysisDays(date, 1)), isSleep };
             const openEnd = config.analysisIncludeOpenBlocks && date === today ? minuteOnDate(date, now) : null;
-            for (const record of SB.analysisRecords(text, date, openEnd)) data.push({ ...record, path });
+            for (const record of SB.analysisRecords(text, date, openEnd, nextDay)) data.push({ ...record, path });
           }
           if (date === last) break;
         }
@@ -1489,7 +1510,16 @@ try {
       if (activeTab === "Time analysis") { needsScheduleIds = true; return; }
       await write(text, repaired.text); new Notice(`Assigned ${repaired.assigned.length} Scheduled Block ID${repaired.assigned.length === 1 ? "" : "s"}`); return;
     }
-    const plan = SB.parseSection(text, "Plan"), state = SB.actualState(text);
+    const nextPath = pathForDate(addAnalysisDays(selectedDate, 1));
+    watch(nextPath);
+    const nextStamp = stamp(nextPath);
+    const nextDay = await readNextDay(selectedDate);
+    const plan = SB.parseSection(text, "Plan"), state = SB.actualState(text, nextDay);
+    const planEnds = new Map(SB.planIntervals(text, nextDay).filter(item => item.inferredEnd)
+      .map(item => [item.entry.id, SB.clockMinute(item.end)]));
+    for (const entry of plan.entries) {
+      if (!entry.superseded && planEnds.has(entry.id)) entry.end = planEnds.get(entry.id);
+    }
     // Task edits can insert lines in the daily note, including recurring tasks.
     // Compare the schedule entries and revision headings independently of their line numbers.
     const scheduleRows = section => [
@@ -1519,7 +1549,8 @@ try {
       try {
         if (dailyPath !== renderedPath || file?.path !== renderedPath) throw new Error("The selected daily note changed");
         const current = await app.vault.read(file);
-        if (current !== text) throw new Error("The Daily Note changed. Refresh and retry.");
+        if (current !== text || stamp(nextPath) !== nextStamp)
+          throw new Error("The Daily Note changed. Refresh and retry.");
         const after = fn(current);
         if (after !== current) await write(current, after, timeEdit);
       } catch (error) { new Notice(error.message); }
@@ -1527,14 +1558,14 @@ try {
     const saveActualTime = (entry, edge, value, end) => mutate(current => {
       const fresh = SB.actualState(current).section.entries.find(item => item.id === entry.id);
       if (!fresh) throw new Error("This block no longer exists");
-      return SB.editActualTime(current, fresh.line, edge, value, end, categoryOf);
+      return SB.editActualTime(current, fresh.line, edge, value, end, categoryOf, nextDay);
     }, true);
     const editTime = async (entry, edge = "start") => {
       const value = await utcPicker(edge === "end" ? entry.end : entry.start);
       if (value) await saveActualTime(entry, edge, value);
     };
-    const save = (changes, addition) => mutate(current => SB.editPlan(current, changes, addition), !addition);
-    const recordActual = addition => mutate(current => SB.recordOccurrence(current, addition, categoryOf));
+    const save = (changes, addition) => mutate(current => SB.editPlan(current, changes, addition, isSleep), !addition);
+    const recordActual = addition => mutate(current => SB.recordOccurrence(current, addition, categoryOf, nextDay));
     const deleteBlocked = (entry, actual) => active.some(e => (actual ? e.id === entry.id : plannedFor(e)?.id === entry.id) && running(e));
     const deleteBlock = (entry, actual) => {
       if (!window.confirm(`Delete this ${actual ? "Actual" : "Plan"} block?\n\n${entry.body}`)) return;
@@ -1545,7 +1576,7 @@ try {
     };
     const endOccurrence = e => mutate(current => {
       if (running(e)) throw new Error("Pause this block's routine timer first");
-      return SB.finishOccurrence(current, e.id, currentClock());
+      return SB.finishOccurrence(current, e.id, currentClock(), nextDay);
     });
     const activate = (target, source = null, occurrence = target.id ? { planId: target.id } : target) => {
       const category = categoryOf(target);
@@ -1559,9 +1590,9 @@ try {
       }
       return mutate(current => {
         if (source && running(source)) throw new Error("Pause this block's routine timer first");
-        const next = SB.beginOccurrence(current, occurrence, source?.id, currentClock(), categoryOf);
+        const next = SB.beginOccurrence(current, occurrence, source?.id, currentClock(), categoryOf, nextDay);
         switchSource = null;
-        taskPickerKey = SB.activeOccurrences(next).at(-1)?.id;
+        taskPickerKey = SB.activeOccurrences(next, nextDay).at(-1)?.id;
         return next;
       });
     };
@@ -1588,9 +1619,9 @@ try {
     };
     const activeActions = { endOccurrence, switchFrom: openSelector, running };
     const actualTaskPickers = new Map();
-    renderTimeline({ panel: panels.get("Calendar").panel, text, openPicker: () => openSelector(null), start: e => activate(e), isActive, save, recordActual,
+    renderTimeline({ panel: panels.get("Calendar").panel, text, nextDay, openPicker: () => openSelector(null), start: e => activate(e), isActive, save, recordActual,
       continueActual: e => activate(e, null, { actualId: e.id }), canContinue,
-      saveActualRanges: changes => mutate(current => SB.editActualRanges(current, changes, categoryOf), true),
+      saveActualRanges: changes => mutate(current => SB.editActualRanges(current, changes, categoryOf, nextDay), true),
       activeActions, chooseActualTasks: entry => actualTaskPickers.get(entry.id)?.(), plannedFor, deleteBlock, deleteBlocked });
     const attachedRoutineKeys = new Set();
     if (state.mainChain.length || state.contexts.length) {
@@ -1631,7 +1662,10 @@ try {
         }));
       }
     }
-    const endedContexts = state.section.entries.filter(e => e.role === "context" && e.end).slice(-5).reverse();
+    const endedContexts = SB.actualIntervals(text, nextDay)
+      .filter(item => item.inferredEnd || (item.entry.role === "context" && item.entry.end))
+      .map(item => item.inferredEnd ? { ...item.entry, end: SB.clockMinute(item.end) } : item.entry)
+      .slice(-5).reverse();
     if (endedContexts.length) {
       details.createEl("h3", { text: "Recently ended" });
       for (const e of endedContexts) {

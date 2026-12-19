@@ -62,7 +62,19 @@ Use **Calendar** for the timeline and **Block details** for the active cards and
 - Drag to create Plan or Actual intervals that cross midnight or start afterward. Hours continue counting on the same note, so `2330-2515` represents 23:30 through 01:15 the next UTC day. Older Actual ranges that wrap to a smaller clock value also retain their early-morning display. Overlapping Actual intervals appear side by side.
 - Drag along the right edge of Actual to log a completed block, including during an existing block. With a mouse, you can also drag through empty Actual space.
 - Drag a completed Actual block to move it or drag either edge to resize it. An active block has a draggable start edge and stays open until you choose **End** or **Switch block**.
-- Active occurrences have an open range such as `0910-`. Each stays open until explicitly ended or switched, even after its tasks finish or the scheduled end passes. Right-click or long-press an active card's name to edit its tags and comment. Click a recorded time in the active or recently ended list to edit it.
+- Active occurrences have an open range such as `0910-`. Each stays open until explicitly ended or switched, even after its tasks finish or the scheduled end passes. Final sleep blocks can also end at the next Daily Note's first activity. Right-click or long-press an active card's name to edit its tags and comment. Click a recorded time in the active or recently ended list to edit it.
+
+Use `HHMM- z` in both Plan and Actual for sleep at the end of a day.
+
+```md
+## Plan
+- 2300- z Sleep
+
+## Actual
+- 2330- z Sleep
+```
+
+The runner infers each sleep end from the earliest activity in the corresponding section of the following Daily Note. For example, a planned start at `0700` the next day ends the Plan sleep at `3100` on its original note. Actual sleep uses the next day's Actual start and counts as completed in Time analysis once that activity exists. The open range stays in Markdown, so the inferred end follows changes to the next day. If the following section has no activity, sleep stays open. Explicit end times take precedence, and older start-only final sleep blocks are also supported.
 
 Existing start-only entries, nested plans, `+25m` annotations, and `HHMM —` boundaries remain readable. The timeline infers a legacy span from its enclosing interval or next main-line boundary. A question mark marks an unspecified end. Editing a span can make neighboring legacy spans explicit to preserve their timing.
 
@@ -134,7 +146,7 @@ Completed intervals are included by default. To also count elapsed time for open
 analysisIncludeOpenBlocks: true,
 ```
 
-Open blocks are marked as provisional and their elapsed duration updates on refresh. Historical open blocks are excluded. Analysis reads the configured Daily Notes on demand, including notes without block IDs.
+Open blocks are marked as provisional and their elapsed duration updates on refresh. Historical open blocks are excluded. Sleep blocks with an inferred next-day endpoint are included as completed intervals. Analysis reads the configured Daily Notes on demand, including notes without block IDs.
 
 ## Project codes
 
