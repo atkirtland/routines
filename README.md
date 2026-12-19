@@ -58,7 +58,7 @@ Use **Calendar** for the timeline and **Block details** for the active cards and
 - Right-click a calendar block to open the same actions as its timeline details. Active Actual blocks include **End**, **Switch block**, **Edit tags and comment**, and **Choose tasks**. **Continue now** opens a new Actual entry for the same block with its own Markdown anchor. Continuing from Actual carries forward that entry’s tags, description, and task links. Continuing from Plan uses the current plan.
 - Choose **Delete** from a Plan or Actual block’s actions and confirm to remove that entry. Its corresponding entries in the other column and any linked tasks remain. Pause a running routine before deleting its active block. **Undo** restores the entry.
 - The **Start a block** section is always available at the bottom. Start a planned or unplanned block there while other blocks are active. **Switch block** on an active occurrence ends that occurrence and starts the selected one at the same instant. **End** closes the occurrence. Pause its running routine before ending or switching it.
-- The runner reads the category and color from the first tag token using the related time tracker's mode patterns (sibling `time/modes.json`, configurable via `config.modesPath`). Comma-separated tags match each regular expression independently. The first matching mode determines the category and block color. Define each mode with `pattern`, `label`, `color`, and optionally `alwaysShow`; `default.color` supplies the fallback. Without a modes file, the runner recognizes the prefixes `w` and `p` and uses blue and pink respectively, with gray for other blocks. An old `%%intent:…%%` marker supplies a category fallback for unrecognized tags. Two activities with the same category can run alongside one another.
+- The runner matches comma-separated tags from the first token of a block against mode patterns in `config/time/modes.json` at the vault root (configurable via `config.modesPath`). Named groups determine exclusivity, color priority, and analysis rows. See [Mode groups](#mode-groups).
 - Drag to create Plan or Actual intervals that cross midnight or start afterward. Hours continue counting on the same note, so `2330-2515` represents 23:30 through 01:15 the next UTC day. Older Actual ranges that wrap to a smaller clock value also retain their early-morning display. Overlapping Actual intervals appear side by side.
 - Drag along the right edge of Actual to log a completed block, including during an existing block. With a mouse, you can also drag through empty Actual space.
 - Drag a completed Actual block to move it or drag either edge to resize it. An active block has a draggable start edge and stays open until you choose **End** or **Switch block**.
@@ -87,11 +87,44 @@ Unlinked tasks start unchecked in **Choose tasks**. You can select a single nest
 
 Timeline edits update the current plan in place. To keep a revision yourself, add a `###` heading inside `## Plan` and write the replacement beneath it. Only the last revision appears in the timeline and picker. Earlier revisions still resolve historical Actual links.
 
+## Mode groups
+
+The shared `modes.json` has two top-level objects, `groups` and `modes`. The former defines relationships across modes, and the latter contains the individual mode definitions and default settings. The current Intentional group looks like this:
+
+```json
+{
+  "groups": {
+    "intentional": {
+      "members": ["w", "p", "f", "z", "x", "?"],
+      "exclusive": true,
+      "analysisRow": true,
+      "colorPriority": 1
+    }
+  },
+  "modes": {
+    "w": { "label": "Work", "pattern": ".*w.*", "color": "#3296ff" },
+    "p": { "label": "Personal", "pattern": ".*p.*", "color": "#ff3296" },
+    "f": { "label": "Fun", "pattern": ".*f.*", "color": "#ffa500" },
+    "z": { "label": "Sleep", "pattern": ".*z.*", "color": "#9632ff" },
+    "x": { "label": "Waste", "pattern": ".*x.*", "color": "#8b4513" },
+    "?": { "label": "Untracked", "pattern": "^[?]$", "color": "#000000" },
+    "default": { "color": "#969696" }
+  }
+}
+```
+
+- `members` lists mode names with defined patterns. The first matching member in this list supplies the group's category for an activity. Tags can match members of several different groups.
+- `exclusive: true` prevents activities with different members of that group from overlapping in Actual. Multiple activities with the same member can run together. An old `%%intent:…%%` marker is a fallback for matching a member of the intentional group.
+- `analysisRow: true` gives the group a dedicated timeline row per date. Optional `label` sets the row name.
+- `colorPriority` is an optional number. Among matching groups with a priority, the lowest number wins. If none matches, the first matching mode in file order supplies the color, then `modes.default.color` supplies the fallback.
+
+Keep each mode's `pattern`, `label`, `color`, optional `alwaysShow`, and automation settings under its entry in `modes`. Older flat mode files are still readable. A mode file without groups still supplies colors and summary modes. If there is no modes file, the runner uses the six primary categories in the default intentional group with their fallback colors.
+
 ## Time analysis
 
 Open **Time analysis** to inspect recorded Actual intervals across an inclusive range of Daily Note dates. Set **From** and **To**, or choose **Today**, **Last 7 days**, or **This week** (Monday through today). Search tags using case-insensitive fragments separated by commas, for example `w,p`. An empty filter shows all recorded activities. The selected range and tag filter are retained when the view refreshes.
 
-Daily timelines use the same UTC clocks as the calendar. An interval such as `2330-2515` stays on its originating note's date and contributes 1h 45m. The horizontal time axis extends to show later hours when needed, and overlapping activities occupy separate lanes. Select a bar or a date in the record table to open its source note in another tab.
+Daily timelines use the same UTC clocks as the calendar. An interval such as `2330-2515` stays on its originating note's date and contributes 1h 45m. The horizontal time axis extends to show later hours when needed. Each configured analysis group has its own row, and activities outside those groups appear in the Other row. An activity matching several displayed groups appears in each corresponding row. Overlapping activities within a row occupy separate lanes. Select a bar or a date in the record table to open its source note in another tab.
 
 The record table shows dates, start and end times, durations, tags and notes. The mode summary counts matching records and sums their durations. A record matching several modes contributes once to each matching mode; overlapping records contribute their individual durations. Modes with `alwaysShow: true` appear even when their count is zero.
 

@@ -153,15 +153,18 @@ async function setup(running = false, note = initial, extraFiles = [], sessions 
   assert(!find(overnight.root, e => e['aria-label'] === 'Intentional category'));
 
   const modeConfig = JSON.stringify({
-    w: { label: 'Work', color: '#123456', pattern: '^w' },
-    p: { label: 'Personal', color: '#abcdef', pattern: '^p' },
-    x: { label: 'Exercise', color: '#008800', pattern: '^x', alwaysShow: true },
-    default: { color: '#999999' },
+    groups: { intentional: { members: ["w", "p"], exclusive: true, analysisRow: true, colorPriority: 1 } },
+    modes: {
+      x: { label: 'Exercise', color: '#008800', pattern: '^x', alwaysShow: true },
+      w: { label: 'Work', color: '#123456', pattern: '^w' },
+      p: { label: 'Personal', color: '#abcdef', pattern: '^p' },
+      default: { color: '#999999' },
+    },
   });
   const historyPath = '2026-09-28.md';
   const history = '## Actual\n- 2330-2515 w,p Overnight\n- 2400-2430 p Concurrent\n- 2300- w Unfinished\n';
-  const analysisNote = '## Plan\n- 0900-1000 p Planned ^p-color\n## Actual\n- 0800-0900 w Recorded ^a-recorded\n- 1000- w Open ^a-open\n- 1100-1130 ? Unknown ^a-unknown\n';
-  const analysis = await setup(false, analysisNote, [['time/modes.json', modeConfig], [historyPath, history]]);
+  const analysisNote = '## Plan\n- 0900-1000 p Planned ^p-color\n## Actual\n- 0800-0900 x,w Recorded ^a-recorded\n- 1000- w Open ^a-open\n- 1100-1130 ? Unknown ^a-unknown\n';
+  const analysis = await setup(false, analysisNote, [['config/time/modes.json', modeConfig], [historyPath, history]]);
   const analysisPanel = () => find(analysis.root, e => e['aria-label'] === 'Time analysis');
   const analysisBars = () => findAll(analysisPanel(), e => e.cls === 'sb-analysis-bar');
   const analysisInput = name => find(analysisPanel(), e => e['aria-label'] === name);
@@ -173,6 +176,8 @@ async function setup(running = false, note = initial, extraFiles = [], sessions 
   assert.deepEqual(analysis.opened[0], { kind: 'tab', path: notePath, options: undefined });
   await byLabel(analysis.root, 'Time analysis').onclick();
   assert.equal(analysisBars().length, 2, 'Open blocks are excluded by default');
+  assert.match(analysisBars().find(bar => bar.title.includes('Recorded')).parent['aria-label'], /Intentional/);
+  assert.match(analysisBars().find(bar => bar.title.includes('Unknown')).parent['aria-label'], /Other/);
   const startInput = analysisInput('Analysis start date');
   startInput.value = '2026-09-28';
   await startInput.onchange();
@@ -182,6 +187,7 @@ async function setup(running = false, note = initial, extraFiles = [], sessions 
   assert(lateBar.title.includes('23:30–25:15'));
   assert.equal(lateBar.style['--sb-mode-color'], '#123456');
   assert.notEqual(lateBar.style.top, analysisBars().find(bar => bar.title.includes('Concurrent')).style.top);
+  assert.strictEqual(lateBar.parent, analysisBars().find(bar => bar.title.includes('Concurrent')).parent);
   await lateBar.onclick();
   assert.equal(analysis.opened.at(-1).kind, 'tab');
   assert.equal(analysis.opened.at(-1).path, historyPath);
@@ -196,7 +202,7 @@ async function setup(running = false, note = initial, extraFiles = [], sessions 
   await byLabel(analysis.root, 'Calendar').onclick();
   byLabel(analysis.root, 'Calendar').onkeydown({ key: 'ArrowLeft', preventDefault() {} });
   assert.equal(byLabel(analysis.root, 'Time analysis')['aria-selected'], 'true');
-  const withOpen = await setup(false, analysisNote, [['time/modes.json', modeConfig], [historyPath, history]], null, FixtureDate, { analysisIncludeOpenBlocks: true });
+  const withOpen = await setup(false, analysisNote, [['config/time/modes.json', modeConfig], [historyPath, history]], null, FixtureDate, { analysisIncludeOpenBlocks: true });
   await byLabel(withOpen.root, 'Time analysis').onclick();
   const provisional = find(withOpen.root, e => e['data-provisional'] === 'true');
   assert(provisional.title.includes('2h 0m (open)'));

@@ -489,7 +489,7 @@
     }
     return completed;
   }
-  function editActualTime(text, entryLine, edge, value, newEnd) {
+  function editActualTime(text, entryLine, edge, value, newEnd, categoryOf) {
     if (!new RegExp(`^${TIME}$`).test(value)) throw new Error("Use a valid UTC HHMM time");
     const state = actualState(text), entry = state.section.entries.find(e => e.line === entryLine);
     if (!entry) throw new Error("Actual entry no longer exists");
@@ -506,7 +506,7 @@
         throw new Error("Choose a valid end for a completed block");
       lines[entry.line] = lines[entry.line].replace(new RegExp(`(${TIME})-${TIME}`), `$1-${newEnd}`);
     }
-    const result = lines.join(lineEnding(text)), validation = validateActualIntervals(result);
+    const result = lines.join(lineEnding(text)), validation = validateActualIntervals(result, categoryOf, new Set([entry.id]));
     if (!validation.ok) throw new Error(validation.errors[0]);
     return result;
   }
@@ -529,7 +529,7 @@
     const start = prefix[0].length;
     return line.slice(0, start) + body + line.slice(start + entry.body.length);
   }
-  function editActualBody(text, entryLine, changes) {
+  function editActualBody(text, entryLine, changes, categoryOf = entry => entry.category) {
     const state = actualState(text), entry = state.section.entries.find(e => e.line === entryLine);
     if (!entry || entry.role === "boundary") throw new Error("Actual entry no longer exists");
     const clean = value => String(value ?? "").replace(/\s+/g, " ").trim();
@@ -541,8 +541,14 @@
     if (/\[\[|\]\]|\^/.test(tags + comment)) throw new Error("Tags and comments can't contain [[links]] or ^");
     if (!tags && !parts.links.length) throw new Error("Enter tags or keep a task.");
     const lines = state.section.lines.slice(), original = lines[entry.line];
-    lines[entry.line] = replaceEntryBody(original, entry, blockBody({ tags, comment, links: parts.links }));
-    return lines.join(lineEnding(text));
+    const body = blockBody({ tags, comment, links: parts.links });
+    lines[entry.line] = replaceEntryBody(original, entry, body);
+    const result = lines.join(lineEnding(text));
+    if (JSON.stringify(categoryOf(entry)) !== JSON.stringify(categoryOf({ ...entry, body }))) {
+      const validation = validateActualIntervals(result, categoryOf, new Set([entry.id]));
+      if (!validation.ok) throw new Error(validation.errors[0]);
+    }
+    return result;
   }
   function actualIntervals(text) {
     const section = parseSection(text, "Actual"), entries = section.entries;
@@ -562,22 +568,55 @@
     return token.startsWith("[[") || token.startsWith('"') ? "" : token;
   }
   function compileModes(config) {
-    const defaultColor = config?.default?.color || "#969696";
-    const modes = Object.entries(config || {}).flatMap(([name, mode]) => {
+    const source = config?.modes ?? config ?? {};
+    const defaultColor = source.default?.color || "#969696";
+    const modes = Object.entries(source).flatMap(([name, mode]) => {
       if (name === "default" || typeof mode?.pattern !== "string") return [];
       let regex;
       try { regex = new RegExp(mode.pattern); }
       catch (error) { throw new Error(`Invalid mode pattern for "${name}": ${error.message}`); }
       return [{ name, label: mode.label || name, color: mode.color || defaultColor, alwaysShow: Boolean(mode.alwaysShow), regex }];
     });
-    return { modes, defaultColor };
+    const groups = Object.entries(config?.groups || {}).map(([name, group]) => {
+      if (!Array.isArray(group?.members) || group.members.some(member => !modes.some(mode => mode.name === member)))
+        throw new Error(`Mode group "${name}" must list defined modes with patterns`);
+      return { name, label: group.label || name[0].toUpperCase() + name.slice(1), members: group.members,
+        exclusive: group.exclusive === true, analysisRow: group.analysisRow === true,
+        colorPriority: Number.isFinite(group.colorPriority) ? group.colorPriority : null };
+    });
+    return { modes, defaultColor, groups };
   }
   function matchingModes(compiled, tags) {
     const branches = splitTags(tags);
     return compiled.modes.filter(mode => branches.some(tag => mode.regex.test(tag)));
   }
-  function modeColor(compiled, tags) {
-    return matchingModes(compiled, tags)[0]?.color || compiled.defaultColor;
+  function groupCategories(compiled, tags, legacyCategory, groups = compiled.groups) {
+    const matches = matchingModes(compiled, tags);
+    return Object.fromEntries(groups.flatMap(group => {
+      const member = group.members.find(name => matches.some(mode => mode.name === name))
+        ?? (group.name === "intentional" && group.members.includes(legacyCategory) ? legacyCategory : undefined);
+      return member ? [[group.name, member]] : [];
+    }));
+  }
+  function modeColor(compiled, tags, legacyCategory) {
+    const colorGroups = compiled.groups.filter(group => group.colorPriority != null)
+      .sort((a, b) => a.colorPriority - b.colorPriority);
+    const categories = groupCategories(compiled, tags, legacyCategory, colorGroups);
+    const group = colorGroups.find(group => Object.hasOwn(categories, group.name));
+    const category = group && categories[group.name];
+    return compiled.modes.find(mode => mode.name === category)?.color
+      ?? matchingModes(compiled, tags)[0]?.color ?? compiled.defaultColor;
+  }
+  // Older callers supply a single intentional category. The runner supplies
+  // one selected mode per exclusive group.
+  const categoryMap = category => typeof category === "string" ? { intentional: category } : category || {};
+  function categoryConflict(first, second) {
+    const other = categoryMap(second);
+    for (const [group, member] of Object.entries(categoryMap(first))) {
+      if (member && Object.hasOwn(other, group) && other[group] && other[group] !== member)
+        return { group, first: member, second: other[group] };
+    }
+    return null;
   }
   function analysisRecords(text, date, openEnd = null) {
     return actualIntervals(text).flatMap(({ entry, start, end }) => {
@@ -586,7 +625,7 @@
       if (finish == null || finish < start || (provisional && finish === start)) return [];
       const tags = entryTags(entry);
       const notes = tags ? entry.body.trim().slice(tags.length).trim() : entry.body;
-      return [{ date, start, end: finish, duration: finish - start, tags, notes, provisional, line: entry.line }];
+      return [{ date, start, end: finish, duration: finish - start, tags, notes, category: entry.category, provisional, line: entry.line }];
     }).sort((a, b) => a.start - b.start);
   }
   function filterAnalysisRecords(records, query) {
@@ -797,7 +836,11 @@
     const active = activeOccurrences(text);
     if (plan && active.some(e => e.id?.match(/^a-(.+)-\d+$/)?.[1] === slug(plan.id))) throw new Error("This block is already active");
     if (origin && !plan && active.some(e => occurrenceRoot(e.id) === occurrenceRoot(origin.id))) throw new Error("This block is already active");
-    if (category && active.some(e => categoryOf(e) && categoryOf(e) !== category && e.id !== sourceId)) throw new Error("End the active intentional category before starting this one");
+    for (const running of active) {
+      if (running.id === sourceId) continue;
+      const conflict = categoryConflict(category, categoryOf(running));
+      if (conflict) throw new Error(`End the active ${conflict.group} category before starting this one`);
+    }
     const base = sourceId ? finishOccurrence(text, sourceId, now) : text;
     let id;
     if (plan) {
@@ -812,7 +855,7 @@
       id = randomBlockId("a", base);
     }
     const time = typeof now === "string" ? now : hhmm(now);
-    return appendActual(base, "- " + time + "- " + body + categoryMarker(entry.category === category ? category : null) + " ^" + id);
+    return appendActual(base, "- " + time + "- " + body + categoryMarker(Object.values(categoryMap(category)).includes(entry.category) ? entry.category : null) + " ^" + id);
   }
   function clockSpans(start, end) {
     if (end == null || end >= start || start >= DAY_MINUTES) return [[start, end]];
@@ -837,19 +880,22 @@
     const intervals = actualIntervals(result);
     const recorded = intervals.pop();
     const category = categoryOf(recorded.entry);
-    if (category && intervals.some(other => {
-      const prior = categoryOf(other.entry);
-      return prior && prior !== category && actualOverlap(recorded, other);
-    })) throw new Error("Intentional category intervals overlap");
+    for (const other of intervals) {
+      const conflict = categoryConflict(category, categoryOf(other.entry));
+      if (conflict && actualOverlap(recorded, other)) throw new Error(`${conflict.group} category intervals overlap`);
+    }
     return result;
   }
   function validateActualIntervals(text, categoryOf = entry => entry.category, edited = null) {
     const intervals = actualIntervals(text), errors = [];
-    const categories = intervals.map(item => [item, categoryOf(item.entry)]).filter(([, category]) => category);
+    const categories = intervals.map(item => [item, categoryOf(item.entry)])
+      .filter(([, category]) => Object.keys(categoryMap(category)).length);
     for (const [index, [item, category]] of categories.entries()) {
-      if (categories.slice(0, index).some(([other, prior]) => prior !== category &&
-        (!edited || edited.has(item.entry.id) || edited.has(other.entry.id)) && actualOverlap(item, other)))
-        errors.push("Intentional category intervals overlap");
+      for (const [other, prior] of categories.slice(0, index)) {
+        const conflict = categoryConflict(category, prior);
+        if (conflict && (!edited || edited.has(item.entry.id) || edited.has(other.entry.id)) && actualOverlap(item, other))
+          errors.push(`${conflict.group} category intervals overlap`);
+      }
     }
     for (const interval of intervals) {
       const { entry, start, end } = interval;
@@ -899,7 +945,7 @@
   function resolveTaskClassification(taskText, pageProject) { return inlineClassifications(taskText) || pageProject || true; }
 
   return { DAY_MINUTES, MAX_CLOCK_MINUTE, overnightEnd, clockSpans, replaceEntryBody, planIntervals, editPlan, deleteBlock, activeOccurrences, planForOccurrence, occurrenceRoot, beginOccurrence, recordOccurrence, finishOccurrence, clockMinute, timeMinutes, slug, parseRegistryYaml, tokenize, parseExpression, validateRegistry, classify, formatExpression, shouldShowClassification, parseSection, planEntry, allBlockIds, randomBlockId, ensurePlanIds, ensureActualIds,
-    entryTags, compileModes, matchingModes, modeColor, analysisRecords, filterAnalysisRecords, summarizeModes, analysisRows,
+    entryTags, compileModes, matchingModes, groupCategories, categoryConflict, modeColor, analysisRecords, filterAnalysisRecords, summarizeModes, analysisRows,
     actualState, actualIntervals, validateActualIntervals, startBlock, switchBlock, switchDepth, endBlock, completedPlanSlugs, taskLinks, taskLink, taskBlockIds, taskBlockId, doneTaskActuals, editActualTime, editActualRanges, blockBodyParts, blockBody, editActualBody, progressFor, scopeToken, inheritedRequirement,
     replaceIfUnchanged, inlineClassifications, resolveTaskClassification, hhmm, ensureActual, appendActual };
 });

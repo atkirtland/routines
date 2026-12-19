@@ -29,15 +29,26 @@ try {
   const RRE = globalThis.RoutineRunnerEmbed;
   const STATE_PATH = RRE.cachePath(config.cacheDir, DIR, "schedule-runner-state.yaml");
   RRE.installStyles(document);
-  const modePath = config.modesPath ?? [DIR.split("/").slice(0, -1).join("/"), "time/modes.json"].filter(Boolean).join("/");
+  const modePath = config.modesPath ?? "config/time/modes.json";
   const modeFile = await app.vault.adapter.exists?.(modePath);
   const modes = SB.compileModes(modeFile ? JSON.parse(await app.vault.adapter.read(modePath)) : {
-    w: { pattern: "^w", label: "Work", color: "#3296ff" },
-    p: { pattern: "^p", label: "Personal", color: "#ff3296" },
+    groups: {
+      intentional: { members: ["w", "p", "f", "z", "x", "?"], exclusive: true, analysisRow: true, colorPriority: 1 },
+    },
+    modes: {
+      w: { pattern: "^w", label: "Work", color: "#3296ff" },
+      p: { pattern: "^p", label: "Personal", color: "#ff3296" },
+      f: { pattern: "^f", label: "Fun", color: "#ffa500" },
+      z: { pattern: "^z", label: "Sleep", color: "#9632ff" },
+      x: { pattern: "^x", label: "Waste", color: "#8b4513" },
+      "?": { pattern: "^[?]$", label: "Untracked time", color: "#000000" },
+    },
   });
+  const exclusiveGroups = modes.groups.filter(group => group.exclusive);
   function categoryOf(entry) {
-    return SB.matchingModes(modes, SB.entryTags(entry))[0]?.name ?? entry.category;
+    return SB.groupCategories(modes, SB.entryTags(entry), entry.category, exclusiveGroups);
   }
+  const categoryLabel = entry => Object.values(categoryOf(entry)).join(", ");
   const rawRegistry = config.registry;
   const registry = SB.validateRegistry(rawRegistry);
   if (!registry.ok) throw new Error(`Invalid Schedule Runner registry:\n${registry.errors.join("\n")}`);
@@ -117,8 +128,9 @@ try {
     .sb-now button{position:absolute;right:0;bottom:0;pointer-events:auto;font-size:.75em}
     .sb-timeline>.sb-row{margin-bottom:.4em}
     .sb-analysis-scroll{overflow-x:auto;padding-inline-end:1em}
-    .sb-analysis-chart{display:grid;grid-template-columns:7em minmax(0,1fr);gap:4px .5em;align-items:center}
+    .sb-analysis-chart{display:grid;grid-template-columns:7em 6em minmax(0,1fr);gap:4px .5em;align-items:center}
     .sb-analysis-axis,.sb-analysis-track{position:relative}
+    .sb-analysis-lane-label{font-size:.8em;color:var(--text-muted)}
     .sb-analysis-axis{height:1.6em;color:var(--text-muted);font-size:.8em}
     .sb-analysis-tick{position:absolute;white-space:nowrap;transform:translateX(-50%)}
     .sb-analysis-tick:first-child{transform:none}
@@ -236,7 +248,7 @@ try {
       const fresh = SB.actualState(current).section.entries.find(item => item.id === entry.id && item.line === entry.line)
         || SB.actualState(current).section.entries.find(item => entry.id && item.id === entry.id);
       if (!fresh) throw new Error("This block no longer exists.");
-      const after = SB.editActualBody(current, fresh.line, changes);
+      const after = SB.editActualBody(current, fresh.line, changes, categoryOf);
       if (after !== current) await write(current, after);
     } catch (x) { new Notice(x.message); }
   };
@@ -797,7 +809,7 @@ try {
           timing += " (" + duration + ")";
         }
       }
-      const category = categoryOf(entry);
+      const category = categoryLabel(entry);
       return timing + " " + entry.body + (category ? " · " + category : "");
     };
     const setBlockLabel = (box, title) => {
@@ -860,7 +872,7 @@ try {
         clusterEnd = Math.max(clusterEnd, end, start + 1);
         columns[col] = Math.max(end, start + 1);
         const box = lane.createEl("button", { cls: "sb-note" });
-        box.style.setProperty("--sb-mode-color", SB.modeColor(modes, SB.entryTags(item.entry)));
+        box.style.setProperty("--sb-mode-color", SB.modeColor(modes, SB.entryTags(item.entry), item.entry.category));
         box.textContent = item.entry.body;
         if (actual) setBlockLabel(box, label(item, true));
         box.setAttribute("data-id", item.entry.id);
@@ -1254,26 +1266,36 @@ try {
       if (!loaded) return;
       content.empty();
       const filtered = SB.filterAnalysisRecords(records, tags.value);
-      const rows = SB.analysisRows(filtered, dates);
+      const displayGroups = modes.groups.filter(group => group.analysisRow);
+      const tracks = displayGroups.map(group => ({ group, label: group.label, records: [] }));
+      const other = { label: "Other", records: [] };
+      for (const record of filtered) {
+        const categories = SB.groupCategories(modes, record.tags, record.category, displayGroups);
+        const assigned = tracks.filter(track => Object.hasOwn(categories, track.group.name));
+        for (const track of assigned.length ? assigned : [other]) track.records.push(record);
+      }
+      tracks.push(other);
+      for (const track of tracks) track.rows = SB.analysisRows(track.records, dates);
       const last = filtered.reduce((end, record) => Math.max(end, record.end), SB.DAY_MINUTES);
       const extent = Math.ceil(last / 180) * 180;
       content.createEl("h3", { text: "Daily timeline" });
       content.createDiv({ cls: "sb-muted", text: "UTC clocks on each Daily Note. Select a bar to open its source record." });
       const scroll = content.createDiv({ cls: "sb-analysis-scroll" });
       const chart = scroll.createDiv({ cls: "sb-analysis-chart" });
-      chart.style.minWidth = `${7 + 36 * extent / SB.DAY_MINUTES}em`;
+      chart.style.minWidth = `${13 + 36 * extent / SB.DAY_MINUTES}em`;
       chart.style.setProperty("--sb-analysis-grid", `${180 / extent * 100}%`);
       chart.createEl("strong", { text: "Date" });
+      chart.createDiv();
       const axis = chart.createDiv({ cls: "sb-analysis-axis" });
       for (let minute = 0; minute <= extent; minute += 180) {
         const tick = axis.createSpan({ cls: "sb-analysis-tick", text: analysisClock(minute) });
         tick.style.left = `${minute / extent * 100}%`;
       }
-      for (const row of rows) {
-        chart.createDiv({ text: row.date });
+      function drawTrack(row, label) {
+        chart.createDiv({ cls: "sb-analysis-lane-label", text: label });
         const track = chart.createDiv({ cls: "sb-analysis-track" });
         track.style.height = `${row.lanes * 24 + 6}px`;
-        track.setAttribute("aria-label", `${row.date}: ${row.blocks.length} recorded activities`);
+        track.setAttribute("aria-label", `${row.date}: ${label}, ${row.blocks.length} recorded activities`);
         for (const record of row.blocks) {
           const description = `${record.date} · ${analysisClock(record.start)}–${analysisClock(record.end)} · ${analysisDuration(record.duration)}${record.provisional ? " (open)" : ""} · ${[record.tags, record.notes].filter(Boolean).join(" ")}`;
           const bar = track.appendChild(button(record.tags || record.notes || "Activity", () => openSource(record.path, record.line)));
@@ -1281,11 +1303,16 @@ try {
           bar.title = description;
           bar.setAttribute("aria-label", description);
           bar.setAttribute("data-provisional", String(record.provisional));
-          bar.style.setProperty("--sb-mode-color", SB.modeColor(modes, record.tags));
+          bar.style.setProperty("--sb-mode-color", SB.modeColor(modes, record.tags, record.category));
           bar.style.left = `${record.start / extent * 100}%`;
           bar.style.width = `${record.duration / extent * 100}%`;
           bar.style.top = `${record.lane * 24 + 3}px`;
         }
+      }
+      for (let index = 0; index < dates.length; index++) {
+        const dateLabel = chart.createDiv({ text: dates[index] });
+        dateLabel.style.gridRow = `span ${tracks.length}`;
+        for (const track of tracks) drawTrack(track.rows[index], track.label);
       }
       if (!filtered.length) content.createDiv({ cls: "sb-muted", text: "No matching records in the selected date range." });
       if (filtered.some(record => record.provisional)) content.createDiv({ cls: "sb-muted", text: "Open blocks have provisional durations through the last refresh." });
@@ -1500,7 +1527,7 @@ try {
     const saveActualTime = (entry, edge, value, end) => mutate(current => {
       const fresh = SB.actualState(current).section.entries.find(item => item.id === entry.id);
       if (!fresh) throw new Error("This block no longer exists");
-      return SB.editActualTime(current, fresh.line, edge, value, end);
+      return SB.editActualTime(current, fresh.line, edge, value, end, categoryOf);
     }, true);
     const editTime = async (entry, edge = "start") => {
       const value = await utcPicker(edge === "end" ? entry.end : entry.start);
@@ -1522,10 +1549,12 @@ try {
     });
     const activate = (target, source = null, occurrence = target.id ? { planId: target.id } : target) => {
       const category = categoryOf(target);
-      const prior = category && active.find(e => categoryOf(e) && categoryOf(e) !== category && e.id !== source?.id);
-      if (prior) {
-        if (source) { new Notice("End the active intentional category before switching this block."); return; }
-        if (!window.confirm(`End ${categoryOf(prior)} and start ${category}?`)) return;
+      const conflicts = active.filter(e => e.id !== source?.id && SB.categoryConflict(category, categoryOf(e)));
+      if (conflicts.length) {
+        if (source || conflicts.length > 1) { new Notice("End the conflicting active categories before starting this block."); return; }
+        const prior = conflicts[0];
+        const conflict = SB.categoryConflict(categoryOf(prior), category);
+        if (!window.confirm(`End ${conflict.first} and start ${conflict.second}?`)) return;
         source = prior;
       }
       return mutate(current => {
@@ -1576,7 +1605,7 @@ try {
         attachedRoutineKeys.add(routineKey);
         Object.keys(embeddedRuns.states).filter(key => key.startsWith(`${routineKey}::`)).forEach(key => attachedRoutineKeys.add(key));
         const routineRunning = runningForRoutineKey(routineKey);
-        if (categoryOf(e)) row.createSpan({ text: categoryOf(e) });
+        if (categoryLabel(e)) row.createSpan({ text: categoryLabel(e) });
         updateRoutineControls.push(addActiveActions(row, card, e, activeActions));
         const progress = planned && SB.progressFor(planned, e, currentClock());
         if (progress) { const bar = card.createDiv({ cls: "sb-progress" }); const fill = bar.createEl("i"); fill.style.width = `${progress.percent}%`; if (progress.overrun) card.createDiv({ text: `Overrun ${progress.overrun}m`, cls: "sb-error" }); }

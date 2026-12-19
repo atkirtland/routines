@@ -108,4 +108,41 @@ assert.equal(S.filterAnalysisRecords(data, " W, X ").length, 1);
 assert.equal(S.filterAnalysisRecords(data, "[").length, 0);
 assert.equal(S.analysisRecords(history, "2026-12-15", 27 * 60).at(-1).duration, 60);
 assert.deepEqual(S.analysisRows(data, ["2026-12-15", "2026-12-16"]).map(r => [r.date, r.lanes, r.blocks.map(b => b.lane)]), [["2026-12-15", 2, [0, 1]], ["2026-12-16", 1, []]]);
+const groupedModes = S.compileModes({
+  groups: {
+    intentional: { members: ["w", "p"], exclusive: true, analysisRow: true, colorPriority: 1 },
+    location: { members: ["desk", "chair"], exclusive: true, colorPriority: 2 },
+    activity: { members: ["reading", "walking"], analysisRow: true },
+  },
+  modes: {
+    reading: { pattern: "^r$", color: "#111111" },
+    walking: { pattern: "^walk$", color: "#222222" },
+    desk: { pattern: "^desk$", color: "#333333" },
+    chair: { pattern: "^chair$", color: "#444444" },
+    w: { pattern: "^w$", color: "#555555" },
+    p: { pattern: "^p$", color: "#666666" },
+    default: { color: "#999999" },
+  },
+});
+const exclusiveGroups = groupedModes.groups.filter(group => group.exclusive);
+const groupedCategory = entry => S.groupCategories(groupedModes, S.entryTags(entry), entry.category, exclusiveGroups);
+assert.deepEqual(S.groupCategories(groupedModes, "r,desk,w"), { intentional: "w", location: "desk", activity: "reading" });
+assert.equal(S.modeColor(groupedModes, "r,desk,w"), "#555555");
+assert.equal(S.modeColor(groupedModes, "r,desk"), "#333333");
+assert.equal(S.modeColor(groupedModes, "r"), "#111111");
+assert.equal(S.modeColor(groupedModes, "unrecognized"), "#999999");
+assert.deepEqual(groupedCategory({body:"Other", category:"w"}), {intentional:"w"});
+assert.deepEqual(groupedCategory({body:"p,w"}), {intentional:"w"});
+assert.deepEqual(S.categoryConflict({intentional:"w",location:"desk"}, {intentional:"w",location:"chair"}), {group:"location",first:"desk",second:"chair"});
+assert.equal(S.categoryConflict({intentional:"w"}, {location:"chair"}), null);
+assert.throws(() => S.compileModes({groups:{bad:{members:["missing"]}}}), /must list defined modes/);
+const groupLog = "## Actual\n- 0800-0900 w,desk Work ^a-work\n- 0800-0900 r Read ^a-read\n";
+assert(S.validateActualIntervals(groupLog, groupedCategory).ok);
+assert.doesNotThrow(() => S.recordOccurrence(groupLog, {body:"w,walk",start:490,end:510}, groupedCategory));
+assert.throws(() => S.recordOccurrence(groupLog, {body:"p,desk",start:490,end:510}, groupedCategory), /intentional category intervals overlap/);
+assert.throws(() => S.recordOccurrence(groupLog, {body:"w,chair",start:490,end:510}, groupedCategory), /location category intervals overlap/);
+assert.throws(() => S.editActualBody(groupLog, 2, {tags:"chair"}, groupedCategory), /location category intervals overlap/);
+const activeGroupLog = "## Actual\n- 0800- w,desk Work ^a-work\n";
+assert.throws(() => S.beginOccurrence(activeGroupLog, {body:"w,chair"}, null, at("08:30"), groupedCategory), /location category/);
+assert.doesNotThrow(() => S.beginOccurrence(activeGroupLog, {body:"w,r"}, null, at("08:30"), groupedCategory));
 console.log("schedule timeline model: all tests passed");
