@@ -3,11 +3,13 @@ const fs = require("fs");
 const vm = require("vm");
 const path = require("path");
 const E = require("../routine-runner-embed.js");
+const S = require("../schedule-runner.js");
 
 // Exercise the adapter's date control and disk rehydration without Obsidian.
 class Element {
   constructor(tag, options = {}) { this.tag = tag; this.children = []; Object.assign(this, options); }
   createEl(tag, options) { return this.appendChild(new Element(tag, options)); }
+  createDiv(options) { return this.createEl("div", options); }
   appendChild(child) { child.parent = this; this.children.push(child); return child; }
   empty() { this.children = []; }
   addClass() {}
@@ -43,7 +45,7 @@ async function load(cacheDir) {
   const root = new Element("root");
   await vm.runInNewContext(source, {
     __scheduleRunnerEntry: { dv: { current: () => ({ file: { folder: "Runner" } }), container: root, el: (_tag, text) => { throw new Error(text); } }, app, moment, Notice: class {}, config: { registry: {}, cacheDir } },
-    ScheduleRunner: { validateRegistry: () => ({ ok: true }) },
+    ScheduleRunner: { ...S, validateRegistry: () => ({ ok: true }) },
     RoutineRunnerEmbed: { cachePath: E.cachePath, ensureCacheFolder: E.ensureCacheFolder, installStyles() {}, serializeSession: x => x, deserializeSession: x => x },
     document: { createElement: tag => new Element(tag) }, window: {}, setTimeout, clearTimeout,
   });
@@ -52,6 +54,8 @@ async function load(cacheDir) {
 (async () => {
   let root = await load();
   assert.equal(find(root, x => x.type === "date").value, today);
+  assert(find(root, x => x.textContent === "Open daily note").disabled, "A missing daily note cannot be opened");
+  assert(find(root, x => x.textContent === "Time analysis"), "Analysis remains accessible when the selected daily note is missing");
   const input = find(root, x => x.type === "date");
   input.value = "2026-09-26";
   await input.onchange();

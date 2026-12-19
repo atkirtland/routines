@@ -31,13 +31,12 @@ try {
   RRE.installStyles(document);
   const modePath = config.modesPath ?? [DIR.split("/").slice(0, -1).join("/"), "time/modes.json"].filter(Boolean).join("/");
   const modeFile = await app.vault.adapter.exists?.(modePath);
-  const modes = modeFile ? JSON.parse(await app.vault.adapter.read(modePath)) : { w: { pattern: "^w" }, p: { pattern: "^p" } };
-  const modePatterns = Object.entries(modes).filter(([name, mode]) => name !== "default" && typeof mode?.pattern === "string")
-    .map(([name, mode]) => [name, new RegExp(mode.pattern)]);
+  const modes = SB.compileModes(modeFile ? JSON.parse(await app.vault.adapter.read(modePath)) : {
+    w: { pattern: "^w", label: "Work", color: "#3296ff" },
+    p: { pattern: "^p", label: "Personal", color: "#ff3296" },
+  });
   function categoryOf(entry) {
-    const token = entry.body?.trim().split(/\s+/, 1)[0] ?? "";
-    const tags = token.startsWith("[[") || token.startsWith('"') ? [] : token.split(",");
-    return modePatterns.find(([, pattern]) => tags.some(tag => tag && pattern.test(tag)))?.[0] ?? entry.category;
+    return SB.matchingModes(modes, SB.entryTags(entry))[0]?.name ?? entry.category;
   }
   const rawRegistry = config.registry;
   const registry = SB.validateRegistry(rawRegistry);
@@ -74,7 +73,17 @@ try {
     for (const update of taskViews.get(path) || []) update(content);
     updateRoutineControls.forEach(update => update());
   }
-  let activeTab = "Calendar";
+  let activeTab = mounted?.activeTab?.() || "Calendar";
+  let analysisFilters = mounted?.analysisFilters?.();
+  const analysisStorageKey = `schedule-runner-analysis:${app.vault.getName?.() || "vault"}:${DIR}`;
+  if (!analysisFilters) {
+    try {
+      const saved = JSON.parse(sessionStorage.getItem(analysisStorageKey));
+      if (typeof saved?.from === "string" && typeof saved?.to === "string" && typeof saved?.tags === "string") analysisFilters = saved;
+    } catch (_) {}
+  }
+  let analysisRevision = 0;
+  const analysisDependencies = new Map();
   let switchSource = null, scrollToSelector = false;
   let taskPickerKey = null;
   const closedTaskPickers = new Set();
@@ -91,7 +100,7 @@ try {
     .sb-hour{position:absolute;font-size:.8em;color:var(--text-muted)}
     .sb-lane{position:relative;border-left:1px solid var(--background-modifier-border)}
     .sb-create-strip,.sb-lane[data-region=true]{touch-action:none}
-    .sb-day .sb-note{position:absolute;display:block;box-sizing:border-box;min-height:0;padding:0 4px;overflow:hidden;text-align:left;line-height:1.1;background:var(--background-secondary);border:1px solid var(--interactive-accent);border-radius:3px;user-select:none}
+    .sb-day .sb-note{position:absolute;display:block;box-sizing:border-box;min-height:0;padding:0 4px;overflow:hidden;text-align:left;line-height:1.1;background:color-mix(in srgb,var(--sb-mode-color) 15%,var(--background-secondary));border:1px solid color-mix(in srgb,var(--sb-mode-color) 70%,var(--background-secondary));border-radius:3px;user-select:none}
     .sb-day .sb-note[hidden]{display:none}
     .sb-note[data-mismatch=true]{border-inline-start:4px solid var(--color-orange)}
     .sb-note[aria-pressed=true],.sb-range-preview{outline:2px solid var(--interactive-accent);z-index:2}
@@ -106,7 +115,21 @@ try {
     .sb-drag-time{position:absolute;inset-block-start:0;inset-inline-start:0;white-space:nowrap;font-variant-numeric:tabular-nums}
     .sb-now{position:absolute;inset-inline:0;border-top:2px solid var(--color-red);pointer-events:none;z-index:3}
     .sb-now button{position:absolute;right:0;bottom:0;pointer-events:auto;font-size:.75em}
-    .sb-timeline>.sb-row{margin-bottom:.4em}`;
+    .sb-timeline>.sb-row{margin-bottom:.4em}
+    .sb-analysis-scroll{overflow-x:auto;padding-inline-end:1em}
+    .sb-analysis-chart{display:grid;grid-template-columns:7em minmax(0,1fr);gap:4px .5em;align-items:center}
+    .sb-analysis-axis,.sb-analysis-track{position:relative}
+    .sb-analysis-axis{height:1.6em;color:var(--text-muted);font-size:.8em}
+    .sb-analysis-tick{position:absolute;white-space:nowrap;transform:translateX(-50%)}
+    .sb-analysis-tick:first-child{transform:none}
+    .sb-analysis-tick:last-child{transform:translateX(-100%)}
+    .sb-analysis-track{border:1px solid var(--background-modifier-border);border-radius:3px;background:repeating-linear-gradient(to right,var(--background-modifier-border) 0 1px,transparent 1px var(--sb-analysis-grid))}
+    .sb-analysis-bar{position:absolute;box-sizing:border-box;display:block;min-width:2px;height:20px;padding:0 4px;border-radius:3px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;background:color-mix(in srgb,var(--sb-mode-color) 25%,var(--background-secondary));border:1px solid var(--sb-mode-color);color:var(--text-normal);text-align:left;font-size:.75em}
+    .sb-analysis-bar[data-provisional=true]{border-style:dashed}
+    .sb-analysis-table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+    .sb-analysis-table th,.sb-analysis-table td{text-align:left;padding:.35em .5em;border-bottom:1px solid var(--background-modifier-border)}
+    .sb-analysis-table th:not(:last-child),.sb-analysis-table td:not(:last-child){white-space:nowrap}
+    .sb-analysis-swatch{display:inline-block;width:.75em;height:.75em;margin-inline-end:.4em;border-radius:2px}`;
   root.appendChild(style);
 
   const button = (label, fn, disabled = false) => { const b = document.createElement("button"); b.textContent = label; b.disabled = disabled; b.onclick = fn; return b; };
@@ -160,11 +183,7 @@ try {
     document.body.appendChild(modal); modal.showModal(); input.focus(); input.select();
   });
   const clockLabel = value => value.replace(/(\d{2})$/, ":$1");
-  const minuteOnDate = (date, now = new Date()) => {
-    const midnight = new Date(`${date}T00:00:00`);
-    midnight.setUTCHours(0, 0, 0, 0);
-    return Math.floor((now - midnight) / 60000);
-  };
+  const minuteOnDate = (date, now = new Date()) => Math.floor((now - new Date(`${date}T00:00:00Z`)) / 60000);
   const currentClock = () => {
     const minute = minuteOnDate(selectedDate);
     const withinNote = minute >= 0 && minute <= SB.MAX_CLOCK_MINUTE;
@@ -841,6 +860,7 @@ try {
         clusterEnd = Math.max(clusterEnd, end, start + 1);
         columns[col] = Math.max(end, start + 1);
         const box = lane.createEl("button", { cls: "sb-note" });
+        box.style.setProperty("--sb-mode-color", SB.modeColor(modes, SB.entryTags(item.entry)));
         box.textContent = item.entry.body;
         if (actual) setBlockLabel(box, label(item, true));
         box.setAttribute("data-id", item.entry.id);
@@ -1194,7 +1214,154 @@ try {
     }
   }
 
+  async function openSource(path, line) {
+    const target = app.vault.getAbstractFileByPath(path);
+    if (!target) return new Notice(`Daily Note not found: ${path}`);
+    try {
+      await app.workspace.getLeaf("tab").openFile(target, line == null ? undefined : { eState: { line } });
+    } catch (error) { new Notice(`Could not open Daily Note: ${error.message}`); }
+  }
+  const analysisClock = minute => `${String(Math.floor(minute / 60)).padStart(2, "0")}:${String(minute % 60).padStart(2, "0")}`;
+  const analysisDuration = minute => `${Math.floor(minute / 60)}h ${minute % 60}m`;
+  const addAnalysisDays = (date, days) => {
+    const value = new Date(`${date}T00:00:00Z`);
+    value.setUTCDate(value.getUTCDate() + days);
+    return value.toISOString().slice(0, 10);
+  };
+  const validAnalysisDate = date => /^\d{4}-\d{2}-\d{2}$/.test(date) && Number.isFinite(Date.parse(`${date}T00:00:00Z`)) && addAnalysisDays(date, 0) === date;
+  function analysisTable(host, headings) {
+    const wrapper = host.createDiv({ cls: "sb-analysis-scroll" });
+    const table = wrapper.createEl("table", { cls: "sb-analysis-table" });
+    const head = table.createEl("thead").createEl("tr");
+    for (const heading of headings) head.createEl("th", { text: heading, attr: { scope: "col" } });
+    return table.createEl("tbody");
+  }
+  function renderAnalysis(panel) {
+    panel.empty();
+    analysisFilters ??= { from: selectedDate, to: selectedDate, tags: "" };
+    const controls = panel.createDiv({ cls: "sb-row" });
+    const from = controls.createEl("label", { text: "From " }).createEl("input", { type: "date", value: analysisFilters.from, attr: { "aria-label": "Analysis start date" } });
+    const to = controls.createEl("label", { text: "To " }).createEl("input", { type: "date", value: analysisFilters.to, attr: { "aria-label": "Analysis end date" } });
+    const tags = controls.createEl("label", { text: "Tags " }).createEl("input", { type: "search", value: analysisFilters.tags, placeholder: "e.g. w,p", attr: { "aria-label": "Filter activity tags" } });
+    tags.title = "Match tag text, ignoring case. Use commas for alternatives.";
+    const content = panel.createDiv();
+    let dates = [], records = [], loaded = false;
+    const setFilters = () => {
+      Object.assign(analysisFilters, { from: from.value, to: to.value, tags: tags.value });
+      try { sessionStorage.setItem(analysisStorageKey, JSON.stringify(analysisFilters)); } catch (_) {}
+    };
+    function draw() {
+      if (!loaded) return;
+      content.empty();
+      const filtered = SB.filterAnalysisRecords(records, tags.value);
+      const rows = SB.analysisRows(filtered, dates);
+      const last = filtered.reduce((end, record) => Math.max(end, record.end), SB.DAY_MINUTES);
+      const extent = Math.ceil(last / 180) * 180;
+      content.createEl("h3", { text: "Daily timeline" });
+      content.createDiv({ cls: "sb-muted", text: "UTC clocks on each Daily Note. Select a bar to open its source record." });
+      const scroll = content.createDiv({ cls: "sb-analysis-scroll" });
+      const chart = scroll.createDiv({ cls: "sb-analysis-chart" });
+      chart.style.minWidth = `${7 + 36 * extent / SB.DAY_MINUTES}em`;
+      chart.style.setProperty("--sb-analysis-grid", `${180 / extent * 100}%`);
+      chart.createEl("strong", { text: "Date" });
+      const axis = chart.createDiv({ cls: "sb-analysis-axis" });
+      for (let minute = 0; minute <= extent; minute += 180) {
+        const tick = axis.createSpan({ cls: "sb-analysis-tick", text: analysisClock(minute) });
+        tick.style.left = `${minute / extent * 100}%`;
+      }
+      for (const row of rows) {
+        chart.createDiv({ text: row.date });
+        const track = chart.createDiv({ cls: "sb-analysis-track" });
+        track.style.height = `${row.lanes * 24 + 6}px`;
+        track.setAttribute("aria-label", `${row.date}: ${row.blocks.length} recorded activities`);
+        for (const record of row.blocks) {
+          const description = `${record.date} · ${analysisClock(record.start)}–${analysisClock(record.end)} · ${analysisDuration(record.duration)}${record.provisional ? " (open)" : ""} · ${[record.tags, record.notes].filter(Boolean).join(" ")}`;
+          const bar = track.appendChild(button(record.tags || record.notes || "Activity", () => openSource(record.path, record.line)));
+          bar.addClass("sb-analysis-bar");
+          bar.title = description;
+          bar.setAttribute("aria-label", description);
+          bar.setAttribute("data-provisional", String(record.provisional));
+          bar.style.setProperty("--sb-mode-color", SB.modeColor(modes, record.tags));
+          bar.style.left = `${record.start / extent * 100}%`;
+          bar.style.width = `${record.duration / extent * 100}%`;
+          bar.style.top = `${record.lane * 24 + 3}px`;
+        }
+      }
+      if (!filtered.length) content.createDiv({ cls: "sb-muted", text: "No matching records in the selected date range." });
+      if (filtered.some(record => record.provisional)) content.createDiv({ cls: "sb-muted", text: "Open blocks have provisional durations through the last refresh." });
+      content.createEl("h3", { text: "Records" });
+      const body = analysisTable(content, ["Date", "Start", "End", "Duration", "Tags", "Notes"]);
+      for (const record of filtered) {
+        const row = body.createEl("tr");
+        row.createEl("td").appendChild(button(record.date, () => openSource(record.path, record.line)));
+        for (const value of [analysisClock(record.start), analysisClock(record.end) + (record.provisional ? " (open)" : ""), analysisDuration(record.duration), record.tags, record.notes])
+          row.createEl("td", { text: value });
+      }
+      content.createEl("h3", { text: "Summary" });
+      const summary = analysisTable(content, ["Mode", "Count", "Total time"]);
+      for (const total of SB.summarizeModes(modes, filtered)) {
+        const row = summary.createEl("tr"), label = row.createEl("td");
+        const swatch = label.createSpan({ cls: "sb-analysis-swatch" });
+        swatch.style.backgroundColor = total.mode.color;
+        label.createSpan({ text: total.mode.label });
+        row.createEl("td", { text: String(total.count) });
+        row.createEl("td", { text: analysisDuration(total.duration) });
+      }
+      content.createDiv({ cls: "sb-muted", text: "Overlapping activities and activities matching multiple modes can contribute to more than one total." });
+    }
+    async function load() {
+      const revision = ++analysisRevision;
+      setFilters();
+      loaded = false;
+      content.empty();
+      analysisDependencies.clear();
+      if (!validAnalysisDate(from.value) || !validAnalysisDate(to.value)) {
+        content.createDiv({ cls: "sb-muted", text: "Choose valid start and end dates." });
+        return;
+      }
+      const first = from.value < to.value ? from.value : to.value;
+      const last = from.value < to.value ? to.value : from.value;
+      content.createDiv({ cls: "sb-muted", text: "Loading activity records…" });
+      const range = [], data = [], paths = new Map();
+      const today = moment().format("YYYY-MM-DD"), now = new Date();
+      try {
+        for (let date = first; ; date = addAnalysisDays(date, 1)) {
+          if (revision !== analysisRevision) return;
+          range.push(date);
+          const path = pathForDate(date), target = app.vault.getAbstractFileByPath(path);
+          paths.set(path, stamp(path));
+          if (target) {
+            const text = await app.vault.read(target);
+            const openEnd = config.analysisIncludeOpenBlocks && date === today ? minuteOnDate(date, now) : null;
+            for (const record of SB.analysisRecords(text, date, openEnd)) data.push({ ...record, path });
+          }
+          if (date === last) break;
+        }
+        if (revision !== analysisRevision) return;
+        for (const [path, value] of paths) analysisDependencies.set(path, value);
+        dates = range; records = data; loaded = true; draw();
+      } catch (error) {
+        if (revision !== analysisRevision) return;
+        content.empty();
+        content.createDiv({ cls: "sb-error", text: `Could not load activity records: ${error.message}` });
+      }
+    }
+    const setRange = (start, end) => { from.value = start; to.value = end; return load(); };
+    const today = () => moment().format("YYYY-MM-DD");
+    controls.appendChild(button("Today", () => setRange(today(), today())));
+    controls.appendChild(button("Last 7 days", () => setRange(addAnalysisDays(today(), -6), today())));
+    controls.appendChild(button("This week", () => {
+      const date = today(), weekday = new Date(`${date}T00:00:00Z`).getUTCDay();
+      return setRange(addAnalysisDays(date, -((weekday + 6) % 7)), date);
+    }));
+    from.onchange = to.onchange = load;
+    tags.oninput = () => { setFilters(); draw(); };
+    return load();
+  }
+
   async function render() {
+    analysisRevision++;
+    selectDailyNote();
     disposeTimeline?.();
     disposeTimeline = restoreNowAfterAttach = null;
     taskViews.clear();
@@ -1217,6 +1384,7 @@ try {
       await enqueueEmbedded(async () => { selectDailyNote(); await render(); });
     };
     title.createEl("strong", { text: `Local Daily Note · UTC block clocks · ${dailyPath}` });
+    title.appendChild(button("Open daily note", () => openSource(dailyPath), !file));
     title.appendChild(button("Refresh", render));
     const undo = window[UNDO_KEY];
     title.appendChild(button(undo?.timeEdit && undo.path === dailyPath ? "Undo time change" : "Undo", async () => {
@@ -1245,14 +1413,55 @@ try {
       }
       window[UNDO_KEY] = null; await render();
     }, !undo || undo.path !== dailyPath || Date.now() > undo.expires));
-    if (!file) { root.createEl("div", { text: "The selected Daily Note does not exist. Create it to add a Plan.", cls: "sb-muted" }); return; }
+    const tabs = root.createDiv({ cls: "sb-row" });
+    tabs.setAttribute("role", "tablist");
+    tabs.setAttribute("aria-label", "Schedule view");
+    const names = ["Calendar", "Block details", "Time analysis"], panels = new Map();
+    let needsScheduleIds = false;
+    const showTab = name => {
+      activeTab = name;
+      for (const [label, { control, panel }] of panels) {
+        panel.hidden = label !== name;
+        control.setAttribute("aria-selected", String(label === name));
+        control.tabIndex = label === name ? 0 : -1;
+      }
+      if (name === "Time analysis") return renderAnalysis(panels.get(name).panel);
+      analysisRevision++;
+      if (needsScheduleIds) return render();
+    };
+    for (const [index, name] of names.entries()) {
+      const control = tabs.appendChild(button(name, () => showTab(name)));
+      const panel = root.createDiv({ cls: "sb-panel" });
+      control.setAttribute("role", "tab");
+      panel.setAttribute("role", "tabpanel");
+      panel.setAttribute("aria-label", name);
+      control.onkeydown = event => {
+        const next = { ArrowRight: names[(index + 1) % names.length], ArrowLeft: names[(index + names.length - 1) % names.length], Home: names[0], End: names.at(-1) }[event.key];
+        if (!next) return;
+        event.preventDefault();
+        showTab(next);
+        panels.get(next).control.focus();
+      };
+      panels.set(name, { control, panel });
+    }
+    await showTab(activeTab);
+    const scheduleMessage = (message, cls) => {
+      for (const name of ["Calendar", "Block details"]) panels.get(name).panel.createDiv({ text: message, cls });
+    };
+    if (!file) { scheduleMessage("The selected Daily Note does not exist. Create it to add a Plan.", "sb-muted"); return; }
     let text = await app.vault.read(file);
     const repairedActual = SB.ensureActualIds(text);
-    if (repairedActual.errors.length) { repairedActual.errors.forEach(message => root.createEl("div", { text: message, cls: "sb-error" })); return; }
-    if (repairedActual.changed) { await write(text, repairedActual.text); new Notice(`Assigned ${repairedActual.assigned.length} Actual Block ID${repairedActual.assigned.length === 1 ? "" : "s"}`); return; }
+    if (repairedActual.errors.length) { repairedActual.errors.forEach(message => scheduleMessage(message, "sb-error")); return; }
+    if (repairedActual.changed) {
+      if (activeTab === "Time analysis") { needsScheduleIds = true; return; }
+      await write(text, repairedActual.text); new Notice(`Assigned ${repairedActual.assigned.length} Actual Block ID${repairedActual.assigned.length === 1 ? "" : "s"}`); return;
+    }
     const repaired = SB.ensurePlanIds(text);
-    if (repaired.errors.length) { repaired.errors.forEach(message => root.createEl("div", { text: message, cls: "sb-error" })); return; }
-    if (repaired.changed) { await write(text, repaired.text); new Notice(`Assigned ${repaired.assigned.length} Scheduled Block ID${repaired.assigned.length === 1 ? "" : "s"}`); return; }
+    if (repaired.errors.length) { repaired.errors.forEach(message => scheduleMessage(message, "sb-error")); return; }
+    if (repaired.changed) {
+      if (activeTab === "Time analysis") { needsScheduleIds = true; return; }
+      await write(text, repaired.text); new Notice(`Assigned ${repaired.assigned.length} Scheduled Block ID${repaired.assigned.length === 1 ? "" : "s"}`); return;
+    }
     const plan = SB.parseSection(text, "Plan"), state = SB.actualState(text);
     // Task edits can insert lines in the daily note, including recurring tasks.
     // Compare the schedule entries and revision headings independently of their line numbers.
@@ -1327,35 +1536,6 @@ try {
         return next;
       });
     };
-    const tabs = root.createDiv({ cls: "sb-row" });
-    tabs.setAttribute("role", "tablist");
-    tabs.setAttribute("aria-label", "Schedule view");
-    const panels = new Map();
-    const showTab = name => {
-      activeTab = name;
-      for (const [label, { control, panel }] of panels) {
-        panel.hidden = label !== name;
-        control.setAttribute("aria-selected", String(label === name));
-        control.tabIndex = label === name ? 0 : -1;
-      }
-    };
-    for (const name of ["Calendar", "Block details"]) {
-      const control = tabs.appendChild(button(name, () => showTab(name)));
-      const panel = root.createDiv({ cls: "sb-panel" });
-      control.setAttribute("role", "tab");
-      panel.setAttribute("role", "tabpanel");
-      panel.setAttribute("aria-label", name);
-      control.onkeydown = event => {
-        const other = name === "Calendar" ? "Block details" : "Calendar";
-        const next = { ArrowRight: other, ArrowLeft: other, Home: "Calendar", End: "Block details" }[event.key];
-        if (!next) return;
-        event.preventDefault();
-        showTab(next);
-        panels.get(next).control.focus();
-      };
-      panels.set(name, { control, panel });
-    }
-    showTab(activeTab);
     const details = panels.get("Block details").panel;
     let selectedRow;
     const addTimeControls = (row, entry, startLabel, endLabel) => {
@@ -1496,9 +1676,11 @@ try {
   await render();
   container.scheduleRunnerMount = {
     root, configKey,
-    current: () => [...dependencies].every(([path, value]) => stamp(path) === value),
+    current: () => [...dependencies, ...analysisDependencies].every(([path, value]) => stamp(path) === value),
+    activeTab: () => activeTab,
+    analysisFilters: () => analysisFilters,
     restoreNowAfterAttach: () => restoreNowAfterAttach?.(),
-    disposeTimeline: () => disposeTimeline?.(),
+    disposeTimeline: () => { analysisRevision++; disposeTimeline?.(); },
   };
 } catch (error) {
   dv.el("div", error.stack || error.message, { cls: "sb-error" });

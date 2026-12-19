@@ -91,4 +91,21 @@ const done = S.finishOccurrence(resumed, "a-reading-c2", at("10:25"));
 const again = S.beginOccurrence(done, {actualId:"a-reading-c2"}, null, at("11:00"));
 assert.deepEqual(S.activeOccurrences(again).map(e => e.id), ["a-reading-c3"]);
 assert.equal(S.occurrenceRoot("a-reading-c3"), "a-reading");
+const modeRules = S.compileModes({
+  work: { label: "Work", pattern: "^w", color: "#123456" },
+  personal: { pattern: "^p", color: "#abcdef" },
+  exercise: { pattern: "^x", alwaysShow: true },
+  default: { color: "#999999" },
+});
+assert.equal(S.modeColor(modeRules, "p,w"), "#123456");
+assert.equal(S.modeColor(modeRules, "unknown"), "#999999");
+assert.throws(() => S.compileModes({ broken: { pattern: "[" } }), /broken/);
+const history = "## Actual\n- 2330-2515 w,p,w Overnight\n- 2400-2430 p Concurrent\n- 2600- w Open\n";
+const data = S.analysisRecords(history, "2026-12-15");
+assert.deepEqual(data.map(r => [r.date, r.start, r.end, r.duration]), [["2026-12-15", 1410, 1515, 105], ["2026-12-15", 1440, 1470, 30]]);
+assert.deepEqual(S.summarizeModes(modeRules, data).map(r => [r.mode.name, r.count, r.duration]), [["work", 1, 105], ["personal", 2, 135], ["exercise", 0, 0]]);
+assert.equal(S.filterAnalysisRecords(data, " W, X ").length, 1);
+assert.equal(S.filterAnalysisRecords(data, "[").length, 0);
+assert.equal(S.analysisRecords(history, "2026-12-15", 27 * 60).at(-1).duration, 60);
+assert.deepEqual(S.analysisRows(data, ["2026-12-15", "2026-12-16"]).map(r => [r.date, r.lanes, r.blocks.map(b => b.lane)]), [["2026-12-15", 2, [0, 1]], ["2026-12-16", 1, []]]);
 console.log("schedule timeline model: all tests passed");

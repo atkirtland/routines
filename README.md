@@ -50,7 +50,7 @@ Add planned intervals to the Daily Note. All schedule clocks use UTC. The date p
 - 0910-0935 Pomodoro ^p-pom
 ```
 
-Use **Calendar** for the timeline and **Block details** for the active cards and block picker. The timeline shows Plan and Actual side by side and continues past UTC midnight. Use **Show more time** to extend the timeline by another day. Today opens at the now line. Select a block to inspect its times and actions.
+Use **Calendar** for the timeline and **Block details** for the active cards and block picker. The timeline shows Plan and Actual side by side and continues past UTC midnight. Use **Show more time** to extend the timeline by another day. Today opens at the now line. Select a block to inspect its times and actions. Use **Open daily note** beside the date picker to open the selected Daily Note in another Obsidian tab.
 
 - Overlapping plans appear side by side. Drag along the narrow right edge of Plan, or through empty Plan space with a mouse, to create a block, including during an existing plan. Click or tap a block first to select it. Then choose **Edit time** to enter exact UTC times. Drag the selected block to move it or drag its top or bottom edge to resize it. Other blocks keep their times.
 - Creating, moving, or resizing in either column snaps to the nearest unselected block’s start or end in Plan or Actual, or to the Now line on today’s calendar, within two minutes. Otherwise it snaps to the nearest five-minute mark. The details row above the calendar shows the proposed start and end while you drag. Choose **Select region**, then click a highlighted block and drag it to move the selection together with its spacing intact. **Undo time change** restores the previous times for the entire edit and stays available until the next schedule change.
@@ -58,7 +58,7 @@ Use **Calendar** for the timeline and **Block details** for the active cards and
 - Right-click a calendar block to open the same actions as its timeline details. Active Actual blocks include **End**, **Switch block**, **Edit tags and comment**, and **Choose tasks**. **Continue now** opens a new Actual entry for the same block with its own Markdown anchor. Continuing from Actual carries forward that entry’s tags, description, and task links. Continuing from Plan uses the current plan.
 - Choose **Delete** from a Plan or Actual block’s actions and confirm to remove that entry. Its corresponding entries in the other column and any linked tasks remain. Pause a running routine before deleting its active block. **Undo** restores the entry.
 - The **Start a block** section is always available at the bottom. Start a planned or unplanned block there while other blocks are active. **Switch block** on an active occurrence ends that occurrence and starts the selected one at the same instant. **End** closes the occurrence. Pause its running routine before ending or switching it.
-- The runner reads the category from the first tag token using the related time tracker's mode patterns (sibling `time/modes.json`, configurable via `config.modesPath`). The first matching mode wins. Without a modes file, the runner recognizes the prefixes `w` and `p`. An old `%%intent:…%%` marker supplies a fallback for unrecognized tags. Two activities with the same category can run alongside one another.
+- The runner reads the category and color from the first tag token using the related time tracker's mode patterns (sibling `time/modes.json`, configurable via `config.modesPath`). Comma-separated tags match each regular expression independently. The first matching mode determines the category and block color. Define each mode with `pattern`, `label`, `color`, and optionally `alwaysShow`; `default.color` supplies the fallback. Without a modes file, the runner recognizes the prefixes `w` and `p` and uses blue and pink respectively, with gray for other blocks. An old `%%intent:…%%` marker supplies a category fallback for unrecognized tags. Two activities with the same category can run alongside one another.
 - Drag to create Plan or Actual intervals that cross midnight or start afterward. Hours continue counting on the same note, so `2330-2515` represents 23:30 through 01:15 the next UTC day. Older Actual ranges that wrap to a smaller clock value also retain their early-morning display. Overlapping Actual intervals appear side by side.
 - Drag along the right edge of Actual to log a completed block, including during an existing block. With a mouse, you can also drag through empty Actual space.
 - Drag a completed Actual block to move it or drag either edge to resize it. An active block has a draggable start edge and stays open until you choose **End** or **Switch block**.
@@ -86,6 +86,22 @@ Selected tasks appear with **Start routine** and the same task selection and exe
 Unlinked tasks start unchecked in **Choose tasks**. You can select a single nested task or select its parent to include the entire branch. Selections are saved as links on the block you opened in Plan or Actual. Tasks without block IDs receive IDs when selected. Tasks in the Daily Note itself are linked as `[[#^morning]]`; tasks in other notes are aliased to their ID, as in `[[Tasks#^morning|^morning]]`, so all links look alike. The runner also adds missing schedule block IDs automatically; keep existing IDs when editing your plan.
 
 Timeline edits update the current plan in place. To keep a revision yourself, add a `###` heading inside `## Plan` and write the replacement beneath it. Only the last revision appears in the timeline and picker. Earlier revisions still resolve historical Actual links.
+
+## Time analysis
+
+Open **Time analysis** to inspect recorded Actual intervals across an inclusive range of Daily Note dates. Set **From** and **To**, or choose **Today**, **Last 7 days**, or **This week** (Monday through today). Search tags using case-insensitive fragments separated by commas, for example `w,p`. An empty filter shows all recorded activities. The selected range and tag filter are retained when the view refreshes.
+
+Daily timelines use the same UTC clocks as the calendar. An interval such as `2330-2515` stays on its originating note's date and contributes 1h 45m. The horizontal time axis extends to show later hours when needed, and overlapping activities occupy separate lanes. Select a bar or a date in the record table to open its source note in another tab.
+
+The record table shows dates, start and end times, durations, tags and notes. The mode summary counts matching records and sums their durations. A record matching several modes contributes once to each matching mode; overlapping records contribute their individual durations. Modes with `alwaysShow: true` appear even when their count is zero.
+
+Completed intervals are included by default. To also count elapsed time for open blocks on today's Daily Note, enable this setting in `schedule-runner.md`:
+
+```js
+analysisIncludeOpenBlocks: true,
+```
+
+Open blocks are marked as provisional and their elapsed duration updates on refresh. Historical open blocks are excluded. Analysis reads the configured Daily Notes on demand, including notes without block IDs.
 
 ## Project codes
 

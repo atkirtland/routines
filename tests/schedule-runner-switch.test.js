@@ -5,7 +5,7 @@ const S = require('../schedule-runner.js');
 require('../routine-runner.js');
 const E = require('../routine-runner-embed.js');
 class Element {
-  constructor(tag, options = {}) { this.tag = tag; this.children = []; this.events = {}; this.style = { setProperty() {} }; Object.assign(this, options, options.attr || {}); }
+  constructor(tag, options = {}) { this.tag = tag; this.children = []; this.events = {}; this.style = { setProperty(name, value) { this[name] = value; } }; Object.assign(this, options, options.attr || {}); }
   appendChild(child) { child.parent = this; child.parentNode = this; this.children.push(child); return child; }
   createEl(tag, options) { return this.appendChild(new Element(tag, options)); }
   createDiv(options) { return this.createEl('div', options); }
@@ -28,6 +28,7 @@ class Element {
   remove() { this.parent.children = this.parent.children.filter(x => x !== this); }
 }
 const find = (node, predicate) => predicate(node) ? node : node.children.map(x => find(x, predicate)).find(Boolean);
+const findAll = (node, predicate) => [...(predicate(node) ? [node] : []), ...node.children.flatMap(child => findAll(child, predicate))];
 const byLabel = (node, label) => find(node, x => x.tag === 'button' && (x.textContent === label || x.text === label));
 const chooseNote = async (panel, path) => {
   const input = find(panel, x => x.placeholder === 'Type a note name…');
@@ -46,17 +47,17 @@ const initial = '## Plan\n- 0900 Work ^p-work\n- 1000 Break ^p-break\n- 1100 Lat
 class FixtureDate extends Date {
   constructor(...args) { super(...(args.length ? args : ['2026-09-29T12:00:00Z'])); }
 }
-async function setup(running = false, note = initial, extraFiles = [], sessions = null, clock = FixtureDate) {
+async function setup(running = false, note = initial, extraFiles = [], sessions = null, clock = FixtureDate, configOverrides = {}) {
   const files = new Map([[notePath, note], ['Runner/cache/schedule-runner-state.yaml', JSON.stringify({ 'schedule-runner-state-version': 2, sessions: { 'p-break': { running } } })]]);
   for (const [path, text] of extraFiles) files.set(path, text);
   if (sessions) files.set('Runner/cache/schedule-runner-state.yaml', JSON.stringify({ 'schedule-runner-state-version': 2, sessions }));
-  const root = new Element('root'), body = new Element('body'), notices = [], routineOptions = [], reads = [], confirmations = [];
+  const root = new Element('root'), body = new Element('body'), notices = [], routineOptions = [], reads = [], confirmations = [], opened = [];
   const versions = new Map();
-  const app = { metadataCache: { getFileCache: () => ({}), getFirstLinkpathDest: path => files.has(path) ? { path } : null }, internalPlugins: { plugins: {} }, vault: {
+  const app = { workspace: { getLeaf: kind => ({ openFile: async (file, options) => opened.push({ kind, path: file.path, options }) }) }, metadataCache: { getFileCache: () => ({}), getFirstLinkpathDest: path => files.has(path) ? { path } : null }, internalPlugins: { plugins: {} }, vault: {
     getMarkdownFiles: () => [...files.keys()].filter(path => path.endsWith('.md')).map(path => ({ path })),
     getAbstractFileByPath: path => files.has(path) ? { path, stat: { mtime: versions.get(path) ?? 0 } } : null,
     read: async file => { reads.push(file.path); return files.get(file.path); }, modify: async (file, text) => { files.set(file.path, text); versions.set(file.path, (versions.get(file.path) ?? 0) + 1); },
-    create: async (path, text) => { files.set(path, text); return { path }; }, adapter: { read: async () => '' },
+    create: async (path, text) => { files.set(path, text); return { path }; }, adapter: { exists: async path => files.has(path), read: async path => files.get(path) || '' },
   } };
   const observers = new Map(), timers = new Map();
   let nextTimer = 0;
@@ -79,13 +80,13 @@ async function setup(running = false, note = initial, extraFiles = [], sessions 
     __scheduleRunnerEntry: { dv: { current: () => ({ file: { folder: 'Runner' } }), container: root, el: (_, text) => { throw new Error(text); } }, app,
       moment: Object.assign((value = clock.localDate ?? '2026-09-29') => ({ format: () => value, isValid: () => true }),
         { utc: (value = '2026-09-29') => ({ format: () => value, isValid: () => true }) }),
-      Notice: class { constructor(message) { notices.push(message); } }, config: { registry: { version: 1, projects: {} } } },
+      Notice: class { constructor(message) { notices.push(message); } }, config: { registry: { version: 1, projects: {} }, ...configOverrides } },
     ScheduleRunner: S, RoutineRunner: require('../routine-runner.js'), RoutineRunnerEmbed: { ...E, model: E.model, createRunState: E.createRunState, renderPurgeCacheButton() {}, renderSession(_host, options) { routineOptions.push(options); return { dispose() {} }; }, installStyles() {}, serializeSession: x => x, deserializeSession: x => x, runningSession: x => !!x?.running },
     document: { body, createElement: tag => new Element(tag) }, window, Date: clock, setTimeout, clearTimeout,
   });
   await run();
   const tick = () => [...timers.values()].forEach(({ callback }) => callback());
-  return { root, body, files, notices, routineOptions, reads, resize, timers, tick, confirmations, window,
+  return { root, body, files, notices, routineOptions, reads, resize, timers, tick, confirmations, opened, window,
     rerun: async () => { root.empty(); await run(); } };
 }
 (async () => {
@@ -150,6 +151,66 @@ async function setup(running = false, note = initial, extraFiles = [], sessions 
   assert.equal(evening.title, morning.title);
   assert(S.validateActualIntervals(overnightNote).ok);
   assert(!find(overnight.root, e => e['aria-label'] === 'Intentional category'));
+
+  const modeConfig = JSON.stringify({
+    w: { label: 'Work', color: '#123456', pattern: '^w' },
+    p: { label: 'Personal', color: '#abcdef', pattern: '^p' },
+    x: { label: 'Exercise', color: '#008800', pattern: '^x', alwaysShow: true },
+    default: { color: '#999999' },
+  });
+  const historyPath = '2026-09-28.md';
+  const history = '## Actual\n- 2330-2515 w,p Overnight\n- 2400-2430 p Concurrent\n- 2300- w Unfinished\n';
+  const analysisNote = '## Plan\n- 0900-1000 p Planned ^p-color\n## Actual\n- 0800-0900 w Recorded ^a-recorded\n- 1000- w Open ^a-open\n- 1100-1130 ? Unknown ^a-unknown\n';
+  const analysis = await setup(false, analysisNote, [['time/modes.json', modeConfig], [historyPath, history]]);
+  const analysisPanel = () => find(analysis.root, e => e['aria-label'] === 'Time analysis');
+  const analysisBars = () => findAll(analysisPanel(), e => e.cls === 'sb-analysis-bar');
+  const analysisInput = name => find(analysisPanel(), e => e['aria-label'] === name);
+  assert.equal(find(analysis.root, e => e['data-id'] === 'p-color').style['--sb-mode-color'], '#abcdef');
+  assert.equal(find(analysis.root, e => e['data-id'] === 'a-recorded').style['--sb-mode-color'], '#123456');
+  assert.equal(find(analysis.root, e => e['data-id'] === 'a-unknown').style['--sb-mode-color'], '#999999');
+  assert(!analysis.reads.includes(historyPath), 'Historical records load only when requested');
+  await byLabel(analysis.root, 'Open daily note').onclick();
+  assert.deepEqual(analysis.opened[0], { kind: 'tab', path: notePath, options: undefined });
+  await byLabel(analysis.root, 'Time analysis').onclick();
+  assert.equal(analysisBars().length, 2, 'Open blocks are excluded by default');
+  const startInput = analysisInput('Analysis start date');
+  startInput.value = '2026-09-28';
+  await startInput.onchange();
+  assert.equal(analysisBars().length, 4);
+  assert.equal(analysis.files.get(historyPath), history, 'Analysis never assigns IDs or changes historical notes');
+  const lateBar = analysisBars().find(bar => bar.title.includes('Overnight'));
+  assert(lateBar.title.includes('23:30–25:15'));
+  assert.equal(lateBar.style['--sb-mode-color'], '#123456');
+  assert.notEqual(lateBar.style.top, analysisBars().find(bar => bar.title.includes('Concurrent')).style.top);
+  await lateBar.onclick();
+  assert.equal(analysis.opened.at(-1).kind, 'tab');
+  assert.equal(analysis.opened.at(-1).path, historyPath);
+  assert.equal(analysis.opened.at(-1).options.eState.line, 1);
+  const filter = analysisInput('Filter activity tags');
+  filter.value = ' P ';
+  filter.oninput();
+  assert.equal(analysisBars().length, 2);
+  await byLabel(analysis.root, 'Refresh').onclick();
+  assert.equal(analysisInput('Filter activity tags').value, ' P ');
+  assert.equal(analysisBars().length, 2);
+  await byLabel(analysis.root, 'Calendar').onclick();
+  byLabel(analysis.root, 'Calendar').onkeydown({ key: 'ArrowLeft', preventDefault() {} });
+  assert.equal(byLabel(analysis.root, 'Time analysis')['aria-selected'], 'true');
+  const withOpen = await setup(false, analysisNote, [['time/modes.json', modeConfig], [historyPath, history]], null, FixtureDate, { analysisIncludeOpenBlocks: true });
+  await byLabel(withOpen.root, 'Time analysis').onclick();
+  const provisional = find(withOpen.root, e => e['data-provisional'] === 'true');
+  assert(provisional.title.includes('2h 0m (open)'));
+  const dateControl = () => find(analysis.root, e => e['aria-label'] === 'Daily note date');
+  dateControl().value = '2026-09-28';
+  await dateControl().onchange();
+  assert.equal(analysis.files.get(historyPath), history, 'Selecting a historical note while viewing analysis does not initialize schedule IDs');
+  await byLabel(analysis.root, 'Open daily note').onclick();
+  assert.equal(analysis.opened.at(-1).path, historyPath, 'The source button follows the selected daily note');
+  dateControl().value = '2026-09-30';
+  await dateControl().onchange();
+  assert(byLabel(analysis.root, 'Open daily note').disabled);
+  await byLabel(analysis.root, 'Time analysis').onclick();
+  assert.equal(analysisBars().length, 2, 'Historical analysis remains available with a missing selected note');
 
   let time = '2026-09-29T12:00:00Z';
   const midday = class extends Date {
