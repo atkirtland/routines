@@ -74,6 +74,7 @@ try {
     for (const update of taskViews.get(path) || []) update(content);
     updateRoutineControls.forEach(update => update());
   }
+  let activeTab = "Calendar";
   let switchSource = null, scrollToSelector = false;
   let taskPickerKey = null;
   const closedTaskPickers = new Set();
@@ -89,12 +90,15 @@ try {
     .sb-day{position:relative;background:repeating-linear-gradient(to bottom,var(--background-modifier-border) 0 1px,transparent 1px 120px)}
     .sb-hour{position:absolute;font-size:.8em;color:var(--text-muted)}
     .sb-lane{position:relative;border-left:1px solid var(--background-modifier-border)}
-    .sb-day>.sb-lane:nth-child(2),.sb-create-strip,.sb-lane[data-region=true]{touch-action:none}
+    .sb-create-strip,.sb-lane[data-region=true]{touch-action:none}
     .sb-day .sb-note{position:absolute;display:block;box-sizing:border-box;min-height:0;padding:0 4px;overflow:hidden;text-align:left;line-height:1.1;background:var(--background-secondary);border:1px solid var(--interactive-accent);border-radius:3px;user-select:none}
     .sb-day .sb-note[hidden]{display:none}
     .sb-note[data-mismatch=true]{border-inline-start:4px solid var(--color-orange)}
     .sb-note[aria-pressed=true],.sb-range-preview{outline:2px solid var(--interactive-accent);z-index:2}
-    .sb-note[data-movable],.sb-edge{touch-action:none}
+    .sb-note[aria-pressed=true],.sb-note[aria-pressed=true] .sb-edge{touch-action:none}
+    .sb-note:not([aria-pressed=true]) .sb-edge{pointer-events:none}
+    .sb-panel:not([hidden]){display:grid;gap:.7em}
+    .sb-row [role=tab][aria-selected=true],.sb-row[data-selected=true]{outline:2px solid var(--interactive-accent)}
     .sb-edge{position:absolute;left:0;width:100%;height:min(5px,25%);cursor:ns-resize}.sb-edge-start{top:0}.sb-edge-end{bottom:0}
     .sb-range-preview{position:absolute;inset-inline:0;background:var(--text-selection);pointer-events:none}
     .sb-detail-time{position:relative;min-height:1.25em}
@@ -130,7 +134,7 @@ try {
     return { path: dailyPath, expires: Date.now() + (rawRegistry.settings?.["undo-seconds"] || 10) * 1000,
       start, beforeLines: beforeLines.slice(start, beforeLines.length - suffix), afterLines: afterLines.slice(start, afterLines.length - suffix), extra };
   };
-  const write = async (before, after) => {
+  const write = async (before, after, timeEdit = false) => {
     if (!file) { file = await app.vault.create(dailyPath, after); }
     else {
       const checked = current => {
@@ -140,7 +144,9 @@ try {
       if (app.vault.process) await app.vault.process(file, checked);
       else await app.vault.modify(file, checked(await app.vault.read(file)));
     }
-    window[UNDO_KEY] = undoRecord(before, after);
+    const undo = undoRecord(before, after);
+    if (timeEdit) { undo.timeEdit = true; undo.expires = Infinity; }
+    window[UNDO_KEY] = undo;
     await render();
   };
   const textPicker = (title, initial = "", type = "text") => new Promise(resolve => {
@@ -687,20 +693,22 @@ try {
   });
 
   let timelinePosition = null, requestedTimelineEnd = 0, restoreNowAfterAttach, disposeTimeline;
-  function renderTimeline({ text, openPicker, start, isActive, continueActual, canContinue, save, recordActual, saveActualRanges, activeActions, chooseActualTasks, plannedFor, deleteBlock, deleteBlocked }) {
+  function renderTimeline({ panel, text, openPicker, start, isActive, continueActual, canContinue, save, recordActual, saveActualRanges, activeActions, chooseActualTasks, plannedFor, deleteBlock, deleteBlocked }) {
     const plans = SB.planIntervals(text), actuals = SB.actualIntervals(text);
     let today = selectedDate === moment().format("YYYY-MM-DD");
     const minuteNow = () => minuteOnDate(selectedDate);
     const scale = 2, day = SB.DAY_MINUTES;
     const clock = m => clockLabel(SB.clockMinute(m));
     const endMinute = item => item.end == null ? null : SB.overnightEnd(item.start, item.end);
-    const host = root.createDiv({ cls: "sb-timeline" });
+    const host = panel.createDiv({ cls: "sb-timeline" });
     const bar = host.createDiv({ cls: "sb-row" });
     bar.appendChild(button("Select time block", openPicker));
+    let clickedId = null;
     let region = false, selected = new Set(), selectedLane;
     const regionButton = button("Select region", () => {
-      region = !region; selected.clear(); paintSelection();
-      actualLane.setAttribute("data-region", String(region));
+      region = !region; clickedId = null; selected.clear(); paintSelection();
+      detailActions.empty(); inspectedTime.textContent = ""; updateDetailActions = null;
+      for (const lane of [planLane, actualLane]) lane.setAttribute("data-region", String(region));
       regionButton.setAttribute("aria-pressed", String(region));
       regionButton.textContent = region ? "Finish selecting" : "Select region";
     });
@@ -732,7 +740,8 @@ try {
     const axis = grid.createDiv(), planLane = grid.createDiv({ cls: "sb-lane" }), actualLane = grid.createDiv({ cls: "sb-lane" });
     const planNotes = planLane.createDiv({ cls: "sb-lane-notes" });
     const actualNotes = actualLane.createDiv({ cls: "sb-lane-notes" });
-    planLane.createDiv({ cls: "sb-create-strip" }).title = "Drag to add a planned block at any time";
+    const planStrip = planLane.createDiv({ cls: "sb-create-strip" });
+    planStrip.title = "Drag to add a planned block at any time";
     const actualStrip = actualLane.createDiv({ cls: "sb-create-strip" });
     actualStrip.title = "Drag to log a completed block";
     let viewEnd = 0, nextTick = 0;
@@ -835,11 +844,8 @@ try {
         box.textContent = item.entry.body;
         if (actual) setBlockLabel(box, label(item, true));
         box.setAttribute("data-id", item.entry.id);
-        if (!actual || item.end != null) box.setAttribute("data-movable", "");
         if (actual && item.end == null) activeBoxes.push({ box, item, start });
-        box.onclick = event => {
-          if (event.detail === 0 || actual && item.end == null) selectBlock(item, actual ? actualLane : planLane);
-        };
+        box.onclick = () => selectBlock(item, actual ? actualLane : planLane);
         box.oncontextmenu = event => {
           event.preventDefault(); event.stopPropagation();
           showBlockActions(item, actual);
@@ -875,6 +881,7 @@ try {
         box.setAttribute("aria-pressed", String(selectedLane === actualLane && selected.has(id)));
     }
     function selectBlock(item, lane) {
+      clickedId = item.entry.id;
       if (selectedLane !== lane || !selected.has(item.entry.id)) selected = new Set([item.entry.id]);
       selectedLane = lane;
       paintSelection();
@@ -923,7 +930,8 @@ try {
         return action();
       }, disabled));
       const { entry } = item;
-      add("Edit time", () => editBlockTime(item, actual));
+      const canEditTime = () => clickedId === entry.id && selectedLane === (actual ? actualLane : planLane) && selected.has(entry.id);
+      add("Edit time", () => canEditTime() && editBlockTime(item, actual), !canEditTime());
       const deleteButton = add("Delete", () => deleteBlock(entry, actual));
       let updateActive;
       const update = () => {
@@ -944,13 +952,14 @@ try {
       }
       add(linked.has(entry.id) ? "Continue now" : "Start now", () => start(entry), isActive(entry));
       add("Move plan to now", async () => {
+        if (!canEditTime()) return;
         const end = item.end ?? await setEnd(item);
         if (end != null) {
           const start = minuteNow();
           if (end <= item.start) return new Notice("Choose an end later than the start");
           await save([{ id: entry.id, start, end: start + end - item.start }]);
         }
-      }, !today);
+      }, !today || !canEditTime());
       addTaskPicker(panel.createDiv(), entry, null, null, false, true);
       update();
       return update;
@@ -1058,8 +1067,13 @@ try {
         const item = items.find(p => p.entry.id === id);
         const edge = event.target.getAttribute("data-edge");
         if (actual && !edge && item?.end === null && (!region || selectedLane === lane && selected.has(id))) return;
-        if (actual && !region && !item && event.pointerType === "touch" && event.target !== actualStrip) return;
+        if (!region && !item && event.pointerType === "touch" && event.target !== actualStrip && event.target !== planStrip) return;
         const isSelected = selectedLane === lane && selected.has(id);
+        if (item && (!isSelected || clickedId !== id)) return;
+        if (!item) {
+          clickedId = null; detailActions.empty(); inspectedTime.textContent = "";
+          updateDetailActions = null;
+        }
         const mode = edge || (region && !isSelected ? "region" : item ? "move" : "create");
         if (mode !== "region") {
           if (!isSelected || edge) selected.clear();
@@ -1205,8 +1219,8 @@ try {
     title.createEl("strong", { text: `Local Daily Note · UTC block clocks · ${dailyPath}` });
     title.appendChild(button("Refresh", render));
     const undo = window[UNDO_KEY];
-    title.appendChild(button("Undo", async () => {
-      if (!undo || undo.path !== dailyPath || Date.now() > undo.expires) return;
+    title.appendChild(button(undo?.timeEdit && undo.path === dailyPath ? "Undo time change" : "Undo", async () => {
+      if (!undo || window[UNDO_KEY] !== undo || undo.path !== dailyPath || Date.now() > undo.expires) return;
       const current = await app.vault.read(file), result = SB.replaceIfUnchanged(current, undo);
       if (!result.ok) return new Notice("Undo skipped: the generated line was edited");
       if (undo.extra) {
@@ -1218,6 +1232,14 @@ try {
           try { await app.vault.modify(extraFile, undo.extra.after); } catch (_) {}
           return new Notice(`Undo failed and task rollback was attempted: ${error.message}`);
         }
+      } else if (app.vault.process) {
+        try {
+          await app.vault.process(file, latest => {
+            const checked = SB.replaceIfUnchanged(latest, undo);
+            if (!checked.ok) throw new Error("Undo skipped: the generated line was edited");
+            return checked.text;
+          });
+        } catch (error) { return new Notice(error.message); }
       } else {
         await app.vault.modify(file, result.text);
       }
@@ -1257,25 +1279,25 @@ try {
       .some(([sessionKey, session]) => (sessionKey === key || sessionKey.startsWith(`${key}::`)) && RRE.runningSession(session));
     const running = e => runningForRoutineKey(routineKeyFor(e));
     const renderedPath = dailyPath;
-    const mutate = fn => enqueueEmbedded(async () => {
+    const mutate = (fn, timeEdit = false) => enqueueEmbedded(async () => {
       try {
         if (dailyPath !== renderedPath || file?.path !== renderedPath) throw new Error("The selected daily note changed");
         const current = await app.vault.read(file);
         if (current !== text) throw new Error("The Daily Note changed. Refresh and retry.");
         const after = fn(current);
-        if (after !== current) await write(current, after);
+        if (after !== current) await write(current, after, timeEdit);
       } catch (error) { new Notice(error.message); }
     });
     const saveActualTime = (entry, edge, value, end) => mutate(current => {
       const fresh = SB.actualState(current).section.entries.find(item => item.id === entry.id);
       if (!fresh) throw new Error("This block no longer exists");
       return SB.editActualTime(current, fresh.line, edge, value, end);
-    });
+    }, true);
     const editTime = async (entry, edge = "start") => {
       const value = await utcPicker(edge === "end" ? entry.end : entry.start);
       if (value) await saveActualTime(entry, edge, value);
     };
-    const save = (changes, addition) => mutate(current => SB.editPlan(current, changes, addition));
+    const save = (changes, addition) => mutate(current => SB.editPlan(current, changes, addition), !addition);
     const recordActual = addition => mutate(current => SB.recordOccurrence(current, addition, categoryOf));
     const deleteBlocked = (entry, actual) => active.some(e => (actual ? e.id === entry.id : plannedFor(e)?.id === entry.id) && running(e));
     const deleteBlock = (entry, actual) => {
@@ -1305,8 +1327,51 @@ try {
         return next;
       });
     };
+    const tabs = root.createDiv({ cls: "sb-row" });
+    tabs.setAttribute("role", "tablist");
+    tabs.setAttribute("aria-label", "Schedule view");
+    const panels = new Map();
+    const showTab = name => {
+      activeTab = name;
+      for (const [label, { control, panel }] of panels) {
+        panel.hidden = label !== name;
+        control.setAttribute("aria-selected", String(label === name));
+        control.tabIndex = label === name ? 0 : -1;
+      }
+    };
+    for (const name of ["Calendar", "Block details"]) {
+      const control = tabs.appendChild(button(name, () => showTab(name)));
+      const panel = root.createDiv({ cls: "sb-panel" });
+      control.setAttribute("role", "tab");
+      panel.setAttribute("role", "tabpanel");
+      panel.setAttribute("aria-label", name);
+      control.onkeydown = event => {
+        const other = name === "Calendar" ? "Block details" : "Calendar";
+        const next = { ArrowRight: other, ArrowLeft: other, Home: "Calendar", End: "Block details" }[event.key];
+        if (!next) return;
+        event.preventDefault();
+        showTab(next);
+        panels.get(next).control.focus();
+      };
+      panels.set(name, { control, panel });
+    }
+    showTab(activeTab);
+    const details = panels.get("Block details").panel;
+    let selectedRow;
+    const addTimeControls = (row, entry, startLabel, endLabel) => {
+      const select = () => {
+        selectedRow?.setAttribute("data-selected", "false");
+        selectedRow = row;
+        row.setAttribute("data-selected", "true");
+      };
+      row.onclick = select;
+      for (const [edge, label] of [["start", startLabel], ["end", endLabel]]) {
+        if (label) row.appendChild(button(label, () => selectedRow === row ? editTime(entry, edge) : select()));
+      }
+    };
     let selector;
     const openSelector = source => {
+      showTab("Block details");
       if (switchSource !== (source?.id ?? null)) {
         switchSource = source?.id ?? null; scrollToSelector = true; return render();
       }
@@ -1314,19 +1379,18 @@ try {
     };
     const activeActions = { endOccurrence, switchFrom: openSelector, running };
     const actualTaskPickers = new Map();
-    renderTimeline({ text, openPicker: () => openSelector(null), start: e => activate(e), isActive, save, recordActual,
+    renderTimeline({ panel: panels.get("Calendar").panel, text, openPicker: () => openSelector(null), start: e => activate(e), isActive, save, recordActual,
       continueActual: e => activate(e, null, { actualId: e.id }), canContinue,
-      saveActualRanges: changes => mutate(current => SB.editActualRanges(current, changes, categoryOf)),
+      saveActualRanges: changes => mutate(current => SB.editActualRanges(current, changes, categoryOf), true),
       activeActions, chooseActualTasks: entry => actualTaskPickers.get(entry.id)?.(), plannedFor, deleteBlock, deleteBlocked });
     const attachedRoutineKeys = new Set();
     if (state.mainChain.length || state.contexts.length) {
-      root.createEl("h3", { text: "Active" });
+      details.createEl("h3", { text: "Active" });
       for (const e of [...state.mainChain, ...state.contexts]) {
-        const card = root.createEl("div", { cls: "sb-card sb-active" });
+        const card = details.createEl("div", { cls: "sb-card sb-active" });
         const evidences = await taskEvidences(e.body);
         const row = card.createEl("div", { cls: "sb-row" }); onBlockMenu(addBodyLabel(row, e.body, evidences), e);
-        const time = row.createEl("button", { text: e.role === "context" ? `${e.start}-` : e.start }); time.onclick = () => editTime(e);
-        if (e.role === "context" && e.end) { const end = row.createEl("button", { text: e.end }); end.onclick = () => editTime(e, "end"); }
+        addTimeControls(row, e, e.role === "context" ? e.start + "-" : e.start, e.role === "context" && e.end);
         const planned = plannedFor(e);
         const routineKey = routineKeyFor(e);
         attachedRoutineKeys.add(routineKey);
@@ -1338,6 +1402,7 @@ try {
         if (progress) { const bar = card.createDiv({ cls: "sb-progress" }); const fill = bar.createEl("i"); fill.style.width = `${progress.percent}%`; if (progress.overrun) card.createDiv({ text: `Overrun ${progress.overrun}m`, cls: "sb-error" }); }
         const openTasks = await addTaskPicker(card, e, planned, routineKey, routineRunning);
         actualTaskPickers.set(e.id, async () => {
+          showTab("Block details");
           await openTasks();
           card.scrollIntoView?.({ block: "nearest", behavior: "smooth" });
         });
@@ -1346,7 +1411,7 @@ try {
     }
     for (const [key, routine] of Object.entries(embeddedRuns.states)) {
       if (!attachedRoutineKeys.has(key) && RRE.runningSession(routine)) {
-        const warning = root.createDiv({ cls: "sb-card sb-error" });
+        const warning = details.createDiv({ cls: "sb-card sb-error" });
         warning.createSpan({ text: `Routine ${key} is still running without an active schedule card. ` });
         warning.appendChild(button("Pause routine", () => {
           const now = Date.now();
@@ -1359,20 +1424,19 @@ try {
     }
     const endedContexts = state.section.entries.filter(e => e.role === "context" && e.end).slice(-5).reverse();
     if (endedContexts.length) {
-      root.createEl("h3", { text: "Recently ended" });
+      details.createEl("h3", { text: "Recently ended" });
       for (const e of endedContexts) {
-        const row = root.createEl("div", { cls: "sb-row sb-muted" }); row.createEl("span", { text: e.body });
+        const row = details.createEl("div", { cls: "sb-row sb-muted" }); row.createEl("span", { text: e.body });
         const planned = plannedFor(e);
         if (planned?.end) {
           const late = SB.overnightEnd(SB.timeMinutes(e.start), SB.timeMinutes(e.end)) - SB.overnightEnd(SB.timeMinutes(planned.start), SB.timeMinutes(planned.end));
           if (late > 0) row.createEl("span", { text: `Ended ${late}m late`, cls: "sb-error" });
         }
-        const start = row.createEl("button", { text: e.start }); start.onclick = () => editTime(e, "start");
-        const end = row.createEl("button", { text: e.end }); end.onclick = () => editTime(e, "end");
+        addTimeControls(row, e, e.start, e.end);
       }
     }
     const source = active.find(e => e.id === switchSource);
-    selector = root.createDiv({ cls: "sb-block-selector" });
+    selector = details.createDiv({ cls: "sb-block-selector" });
     selector.createEl("h3", { text: source ? "Switch from " + source.body : "Start a block" });
     if (source) selector.appendChild(button("Cancel", () => openSelector(null)));
     selector.createEl("h4", { text: "Upcoming / active blocks" });

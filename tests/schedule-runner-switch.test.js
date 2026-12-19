@@ -226,15 +226,22 @@ async function setup(running = false, note = initial, extraFiles = [], sessions 
   assert.equal(planBox('p-a').style.top, '1080px', '09:00 is 540 minutes below midnight');
   assert.match(planBox('p-a').title, /09:00–09:20 \(20m\)/);
   assert.equal(planBox('p-b').style.top, '1140px', '09:30 appears below 09:00');
+  for (const target of [planBox('p-a'), find(planBox('p-a'), e => e['data-edge'] === 'end')]) {
+    await drag(target, 550, 565);
+    assert.equal(timeline.files.get(notePath), timelineText);
+    assert.notEqual(planBox('p-a')['aria-pressed'], 'true');
+  }
   await byLabel(timeline.root, 'Select region').onclick();
   await drag(planLane(), 535, 585);
   assert.equal(planBox('p-a')['aria-pressed'], 'true');
   assert.equal(planBox('p-b')['aria-pressed'], 'true');
+  planBox('p-a').onclick();
   await drag(planBox('p-a'), 548, 558);
   const spans = () => S.planIntervals(timeline.files.get(notePath)).map(i => [i.start, i.end]);
   assert.deepEqual(spans(), [[550,570],[580,590]]);
-  await byLabel(timeline.root, 'Undo').onclick();
+  await byLabel(timeline.root, 'Undo time change').onclick();
   assert.equal(timeline.files.get(notePath), timelineText);
+  planBox('p-a').onclick();
   await drag(find(planBox('p-a'), e => e['data-edge'] === 'end'), 560, 565);
   assert.deepEqual(spans(), [[540,565],[570,580]]);
   const rightClick = element => element.oncontextmenu({ preventDefault() {}, stopPropagation() {} });
@@ -243,6 +250,7 @@ async function setup(running = false, note = initial, extraFiles = [], sessions 
   const snapBox = () => find(snapping.root, e => e['data-id'] === 'p-drag');
   const dragLabel = root => find(root, e => e.cls === 'sb-drag-time' && !e.hidden);
   const snapLane = snapBox().parent.parent;
+  snapBox().onclick();
   snapLane.onpointerdown(pointer(snapBox(), 550));
   snapLane.onpointermove(pointer(snapBox(), 561));
   assert.equal(dragLabel(snapping.root).textContent, '09:15–09:32', 'Move matches an off-grid end while preserving duration');
@@ -250,7 +258,7 @@ async function setup(running = false, note = initial, extraFiles = [], sessions 
   await snapLane.onpointerup(pointer(snapBox(), 561));
   assert(!dragLabel(snapping.root));
   assert.match(snapping.files.get(notePath), /0915-0932 Move me/);
-  await byLabel(snapping.root, 'Undo').onclick();
+  await byLabel(snapping.root, 'Undo time change').onclick();
   const restoredSnapLane = snapBox().parent.parent;
   snapBox().onclick({ detail: 0 });
   const inspectedTime = find(snapping.root, e => e.cls === 'sb-detail-time').children[0];
@@ -278,6 +286,7 @@ async function setup(running = false, note = initial, extraFiles = [], sessions 
   const crossActual = find(crossSnap.root, e => e['data-id'] === 'a-cross');
   const crossPlanLane = crossPlan.parent.parent, crossActualLane = crossActual.parent.parent;
   const previewSnap = (lane, target, from, to, expected) => {
+    target.closest('[data-id]')?.onclick();
     lane.onpointerdown(pointer(target, from));
     lane.onpointermove(pointer(target, to));
     assert.equal(dragLabel(crossSnap.root).textContent, expected);
@@ -307,10 +316,12 @@ async function setup(running = false, note = initial, extraFiles = [], sessions 
   const nightPlan = find(nightGrid, e => e['data-id'] === 'p-late');
   const nightPlanLane = nightPlan.parent.parent;
   const nightPlanHandle = find(nightPlan, e => e['data-edge'] === 'end');
+  nightPlan.onclick();
   nightPlanLane.onpointerdown(pointer(nightPlanHandle, 1435));
   await nightPlanLane.onpointerup(pointer(nightPlanHandle, 1515));
   assert.match(night.files.get(notePath), /2330-2515 Late/);
   assert.equal(Number.parseInt(find(night.root, e => e.cls === 'sb-axis-row sb-day').style.height), initialHeight + 2880);
+  find(night.root, e => e['data-id'] === 'p-late').onclick();
   rightClick(find(night.root, e => e['data-id'] === 'p-late'));
   const nightEdit = byLabel(night.body.children.at(-1), 'Edit time').onclick();
   const nightEditDialog = night.body.children.at(-1);
@@ -363,6 +374,10 @@ async function setup(running = false, note = initial, extraFiles = [], sessions 
   await byLabel(deletion.root, 'Undo').onclick();
   assert.equal(deletion.files.get(notePath), deletionText);
   rightClick(planBox('p-a'));
+  assert(byLabel(timeline.body.children.at(-1), 'Edit time').disabled);
+  byLabel(timeline.body.children.at(-1), 'Cancel').onclick();
+  planBox('p-a').onclick();
+  rightClick(planBox('p-a'));
   const edit = byLabel(timeline.body.children.at(-1), 'Edit time').onclick();
   const rangeDialog = timeline.body.children.at(-1);
   find(rangeDialog, e => e.tag === 'input').value = '09:02–09:25';
@@ -397,6 +412,7 @@ async function setup(running = false, note = initial, extraFiles = [], sessions 
   assert.deepEqual(spans(), [[542,565],[570,580]]);
   const staleBox = planBox('p-a');
   timeline.files.set(notePath, timeline.files.get(notePath).replace('### Current','### Current\n- 0830-0840 External edit ^p-external'));
+  staleBox.onclick();
   await drag(staleBox, 550, 555);
   assert(timeline.notices.includes('The Daily Note changed. Refresh and retry.'));
   assert(timeline.files.get(notePath).includes('External edit'));
@@ -408,6 +424,7 @@ async function setup(running = false, note = initial, extraFiles = [], sessions 
   const observed = find(actualLane, e => e['data-id'] === 'a-observed');
   actualLane.onpointerdown(pointer(observed, 541));
   await actualLane.onpointerup(pointer(observed, 541));
+  observed.onclick();
   assert.equal(observed['aria-pressed'], 'true', 'Clicking an Actual block selects it');
   assert.equal(backfill.files.get(notePath), backfillText);
   const touch = (target, minute) => ({ ...pointer(target, minute), pointerType: 'touch' });
@@ -438,6 +455,7 @@ async function setup(running = false, note = initial, extraFiles = [], sessions 
   const actualEditLane = () => actualEditBox('a-first').parent.parent;
   const actualDrag = async (target, from, to) => {
     const lane = actualEditLane();
+    target.closest('[data-id]')?.onclick();
     lane.onpointerdown(pointer(target, from));
     lane.onpointermove(pointer(target, to));
     await lane.onpointerup(pointer(target, to));
@@ -450,6 +468,7 @@ async function setup(running = false, note = initial, extraFiles = [], sessions 
   assert(!find(actualEditBox('a-active'), e => e['data-edge'] === 'end'));
   const activeStart = find(actualEditBox('a-active'), e => e['data-edge'] === 'start');
   const activeLane = actualEditLane();
+  actualEditBox('a-active').onclick();
   activeLane.onpointerdown(pointer(activeStart, 600));
   activeLane.onpointermove(pointer(activeStart, 597));
   assert.equal(dragLabel(actualEdit.root).textContent, '09:55–active');
@@ -461,12 +480,13 @@ async function setup(running = false, note = initial, extraFiles = [], sessions 
   assert.equal(actualEditBox('a-second')['aria-pressed'], 'true');
   await actualDrag(actualEditBox('a-first'), 545, 549);
   assert.deepEqual(actualTimes(), [[540, 585], [565, 585], [595, null]]);
-  await byLabel(actualEdit.root, 'Undo').onclick();
+  await byLabel(actualEdit.root, 'Undo time change').onclick();
   assert.deepEqual(actualTimes(), [[535, 580], [560, 580], [595, null]]);
 
   const continuationText = '## Plan\n- 0900-0930 Focus ^p-focus\n## Actual\n- 0900-0915 Focus details ^a-focus-1\n- 0930-1000 Reading ^a-reading\n';
   const continued = await setup(false, continuationText);
   const actionFor = id => {
+    find(continued.root, e => e['data-id'] === id).onclick();
     rightClick(find(continued.root, e => e['data-id'] === id));
     return continued.body.children.at(-1);
   };
@@ -505,7 +525,26 @@ async function setup(running = false, note = initial, extraFiles = [], sessions 
   assert(byLabel(root, 'Restart'));
   assert(byLabel(root, 'Select time block'), 'The timeline links to the block picker');
   const blockSelector = () => find(root, x => x.cls === 'sb-block-selector');
-  assert.strictEqual(blockSelector().parent.children.at(-1), blockSelector());
+  const calendarPanel = find(root, x => x.cls === 'sb-timeline').parent;
+  assert.equal(calendarPanel.hidden, false);
+  assert.equal(blockSelector().parent.hidden, true);
+  byLabel(root, 'Select time block').onclick();
+  assert.equal(calendarPanel.hidden, true);
+  assert.equal(blockSelector().parent.hidden, false);
+  const activeTime = byLabel(blockSelector().parent, '1000');
+  activeTime.onclick();
+  assert.equal(body.children.length, 0, 'The first tap only selects the time row');
+  const editingTime = activeTime.onclick();
+  const timeDialog = body.children.at(-1);
+  find(timeDialog, e => e.tag === 'input').value = '10:05';
+  await byLabel(timeDialog, 'Save').onclick();
+  await editingTime;
+  assert.equal(blockSelector().parent.hidden, false);
+  assert.match(files.get(notePath), /1005 Break/);
+  await byLabel(root, 'Undo time change').onclick();
+  assert.equal(files.get(notePath), initial);
+  byLabel(root, 'Calendar').onclick();
+  assert.equal(find(root, x => x.cls === 'sb-timeline').parent.hidden, false);
   assert(!blockSelector().hidden && find(blockSelector(), x => x.text === 'Start a block'));
   assert(!byLabel(root, 'Start alongside'));
   assert.equal(byLabel(root, 'Switch block').disabled, false, 'Switch is available when the routine timer is paused');
