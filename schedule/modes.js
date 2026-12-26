@@ -1,8 +1,5 @@
 /* Schedule Runner modes. */
-(function (factory) {
-  if (typeof module === "object" && module.exports) module.exports = factory;
-  return factory;
-})(function () {
+export default function () {
   "use strict";
 
   // Modes and analysis share the same tag rules as the calendar.
@@ -71,4 +68,4 @@
     splitTags, entryTags, isSleepEntry, compileModes, matchingModes, groupCategories, categoryMap,
     categoryConflict, modeColor,
   };
-})
+}

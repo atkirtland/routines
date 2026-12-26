@@ -1,7 +1,7 @@
 const assert = require("assert");
 const path = require("path");
 const root = path.join(__dirname, "..");
-const S = require(path.join(root, "schedule-runner.js"));
+const S = require(path.join(root, "schedule-runner.js")).default;
 
 assert.throws(() => S.parseRegistryYaml("projects:\n  w:\n    label: Work\n  w:\n    label: Duplicate\n"), /Duplicate registry key/);
 

@@ -1,8 +1,5 @@
 /* Task editing for the routine runners. */
-(function (factory) {
-  if (typeof module === "object" && module.exports) module.exports = factory;
-  return factory;
-})(function (dependencies) {
+export default function (dependencies) {
   "use strict";
   const { requireCore } = dependencies;
 
@@ -261,4 +258,4 @@
     undoCompletionTransactions, saveTaskComment, moveTask, addTaskAfter, updateTaskEstimate,
     checkTask, deleteTask,
   };
-})
+}

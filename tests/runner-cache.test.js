@@ -1,6 +1,6 @@
 const assert = require("assert");
-const E = require("../routine-runner-embed.js");
-const createCache = require("../routine/standalone-cache.js");
+const E = require("./modules.cjs").embed;
+const createCache = require("../routine/standalone-cache.js").default;
 
 for (const name of ["routine-runner-state.yaml", "schedule-runner-state.yaml"]) {
   assert.equal(E.cachePath(undefined, "Runner", name), `Runner/cache/${name}`);

@@ -1,5 +1,5 @@
 const assert = require("node:assert/strict");
-const S = require("../schedule-runner.js");
+const S = require("../schedule-runner.js").default;
 const times = text => S.planIntervals(text).map(i => [i.entry.id, i.start, i.end]);
 const at = hhmm => new Date("2026-12-15T" + hhmm + ":00Z");
 const old = "## Plan\n- 0700 Old\n### Revised\n- 0800-0900 Earlier ^p-old\n";

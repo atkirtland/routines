@@ -1,8 +1,5 @@
 /* Cache for the routine runners. */
-(function (factory) {
-  if (typeof module === "object" && module.exports) module.exports = factory;
-  return factory;
-})(function () {
+export default function () {
   "use strict";
 
   function cachePath(cacheDir, runnerDir, filename) {
@@ -29,4 +26,4 @@
   }
 
   return { cachePath, ensureCacheFolder };
-})
+}

@@ -1,8 +1,5 @@
 /* Schedule Runner registry. */
-(function (factory) {
-  if (typeof module === "object" && module.exports) module.exports = factory;
-  return factory;
-})(function () {
+export default function () {
   "use strict";
 
   const graphemes = s => Array.from(String(s).normalize("NFC"));
@@ -251,4 +248,4 @@
     shouldShowClassification, scopeToken, inheritedRequirement, inlineClassifications,
     resolveTaskClassification,
   };
-})
+}

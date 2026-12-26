@@ -1,8 +1,5 @@
 /* Schedule Runner blocks. */
-(function (factory) {
-  if (typeof module === "object" && module.exports) module.exports = factory;
-  return factory;
-})(function (dependencies) {
+export default function (dependencies) {
   "use strict";
   const { isSleepEntry } = dependencies;
 
@@ -321,4 +318,4 @@
     taskBlockIds, taskBlockId, blockBodyParts, blockBody, editedBlockBody, progressFor, hhmm,
     ensureActual, appendActual, nextOccurrence, lineEnding,
   };
-})
+}

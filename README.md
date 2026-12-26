@@ -15,10 +15,10 @@ The Tasks plugin is optional; the runners use it for completion, recurrence, and
 - `schedule-runner-ui.js` and `routine-runner-ui.js` mount and coordinate the two Dataview views.
 - `schedule/` contains the schedule registry, block parsing and editing, mode analysis, timeline, time map, and scheduled routine integration.
 - `routine/` contains the reusable task selection, task editing, session and run views, plus standalone cache persistence.
-- `shared/` contains the vault module loader, cache path utilities, and notifications. Stylesheets live alongside their runner modules.
+- `shared/` contains cache path utilities and notifications. Stylesheets live alongside their runner modules.
 - `schedule-runner.js`, `routine-runner.js`, and `routine-runner-embed.js` provide the core and reusable component APIs. The Node tests use these entry points directly.
 
-The runners load modules from the vault without a build step. Run the regression suite from the repository directory with `node --test tests/*.test.js`.
+The runners load native JavaScript modules directly from vault resource URLs without a build step. Obsidian caches JavaScript modules until the application is reloaded. Reload Obsidian after editing a module. Run the regression suite from the routines directory using Node 22.13 or later with `node --experimental-vm-modules --test tests/*.test.js`.
 
 ## Run a task list
 

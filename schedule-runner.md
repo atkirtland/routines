@@ -26,10 +26,6 @@ const config = {
   },
 };
 const uiPath = `${dv.current().file.folder}/schedule-runner-ui.js`;
-globalThis.__scheduleRunnerEntry = { dv, app, moment, Notice, config };
-try {
-  (0, eval)(await app.vault.adapter.read(uiPath));
-} finally {
-  delete globalThis.__scheduleRunnerEntry;
-}
+const { default: run } = await import(app.vault.adapter.getResourcePath(uiPath));
+await run({ dv, app, moment, Notice, config });
 ```

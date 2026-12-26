@@ -1,5 +1,5 @@
 /* Schedule Runner timeline component. */
-(function ({
+export default function ({
   SB, viewState, moment, Notice, minuteOnDate, openMinute, clockLabel, button, utcPicker,
   updateRoutineControls, modes, categoryLabel, addTaskPicker, textPicker, isSleep,
 }) {
@@ -546,4 +546,4 @@
     };
   }
   return renderTimeline;
-})
+}

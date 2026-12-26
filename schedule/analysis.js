@@ -1,5 +1,5 @@
 /* Schedule Runner analysis component. */
-(function ({
+export default function ({
   SB, modes, isSleep, viewState, analysisStorageKey, app, config, moment, button, addAnalysisDays,
   analysisClock, analysisDuration, validAnalysisDate, analysisTable, openSource, openMinute,
   pathForDate, stamp, updateRoutineControls, renderTimeMap,
@@ -240,4 +240,4 @@
     return load();
   }
   return renderTimeViews;
-})
+}

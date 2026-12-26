@@ -1,13 +1,13 @@
 const assert = require("assert");
 const fs = require("fs");
 const path = require("path");
-const vm = require("vm");
+
 
 const root = path.join(__dirname, "..");
 const loadFresh = () => {
   const filename = require.resolve(path.join(root, "schedule-runner.js"));
   delete require.cache[filename];
-  return require(filename);
+  return require(filename).default;
 };
 
 // A persisted Daily Note, not an in-memory runner cache, is sufficient to
@@ -46,17 +46,17 @@ const compileDataview = filename => {
 const scheduleSource = compileDataview("schedule-runner.md");
 assert.match(scheduleSource, /schedule-runner-ui\.js/);
 assert(!scheduleSource.includes("function render("), "Schedule Runner UI leaked into its Markdown entry point");
-new Function(fs.readFileSync(path.join(root, "schedule-runner-ui.js"), "utf8"));
+assert.equal(typeof require("../schedule-runner-ui.js").default, "function");
 const scheduleUi = ["schedule-runner-ui.js", ...fs.readdirSync(path.join(root, "schedule")).filter(name => name.endsWith(".js")).map(name => `schedule/${name}`)]
   .map(filename => {
     const source = fs.readFileSync(path.join(root, filename), "utf8");
-    new Function(source);
+    assert.equal(typeof require(path.join(root, filename)).default, "function");
     return source;
   }).join("\n");
 const sharedRoutineUi = ["routine-runner-embed.js", ...fs.readdirSync(path.join(root, "routine")).filter(name => name.endsWith(".js")).map(name => `routine/${name}`)]
   .map(filename => {
     const source = fs.readFileSync(path.join(root, filename), "utf8");
-    new Function(source);
+    assert.equal(typeof require(path.join(root, filename)).default, "function");
     return source;
   }).join("\n");
 assert.match(scheduleUi, /schedule-runner\.js/);
@@ -96,7 +96,7 @@ const routineSource = compileDataview("routine-runner.md");
 assert.match(routineSource, /routine-runner-ui\.js/);
 assert(!routineSource.includes("function render("), "Routine Runner UI leaked into its Markdown entry point");
 const routineUi = fs.readFileSync(path.join(root, "routine-runner-ui.js"), "utf8");
-new Function(routineUi);
+assert.equal(typeof require("../routine-runner-ui.js").default, "function");
 assert.match(routineUi, /await enqueueAction\(resetMissingCache\)/, "Standalone purge must clear its persisted routine state");
 assert.match(routineUi, /Routine Runner cache purged/, "Standalone purge must show a success toast");
 assert.match(scheduleUi, /Scheduled routine cache purged/, "Scheduled purge must show a success toast");
@@ -109,22 +109,14 @@ assert.match(routineUi, /🏁/u);
 const routineCore = fs.readFileSync(path.join(root, "routine-runner.js"), "utf8");
 assert.match(routineCore, /⏱️/u);
 
-// Exercise the actual browser module loader without Node's require or module.
+// Exercise native module exports without a text-based loader.
 (async () => {
-  const browser = {};
-  const read = async name => fs.readFileSync(path.join(root, name), "utf8");
-  const loader = vm.runInNewContext(await read("shared/loader.js"), browser)(read);
-  const loadCore = await loader.load("schedule-runner.js");
-  const browserCore = await loadCore(loader);
-  assert.equal(browser.ScheduleRunner, browserCore);
+  const { default: browserCore } = await import("../schedule-runner.js");
   assert.deepEqual(Object.keys(browserCore).sort(), Object.keys(S).sort());
   assert.equal(browserCore.planIntervals("## Plan\n- 0900-1000 Work ^p-work")[0].end, 600);
-  vm.runInNewContext(await read("routine-runner.js"), browser);
-  const loadEmbed = await loader.load("routine-runner-embed.js");
-  const embed = await loadEmbed(loader);
-  const nodeEmbed = require("../routine-runner-embed.js");
-  assert.equal(browser.RoutineRunnerEmbed, embed);
-  assert.deepEqual(Object.keys(embed).sort(), Object.keys(nodeEmbed).sort());
+  const { default: createEmbed } = await import("../routine-runner-embed.js");
+  const embed = createEmbed(fs.readFileSync(path.join(root, "routine/shared.css"), "utf8"));
+  assert.deepEqual(Object.keys(embed).sort(), Object.keys(require("./modules.cjs").embed).sort());
   assert.equal(embed.cachePath("cache/routines", "", "state.yaml"), "cache/routines/state.yaml");
   console.log("schedule-runner integration harness: all tests passed");
 })().catch(error => { console.error(error); process.exitCode = 1; });

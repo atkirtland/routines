@@ -1,8 +1,5 @@
 /* Schedule Runner analysis model. */
-(function (factory) {
-  if (typeof module === "object" && module.exports) module.exports = factory;
-  return factory;
-})(function (dependencies) {
+export default function (dependencies) {
   "use strict";
   const { actualIntervals, entryTags, overnightEnd, splitTags, matchingModes } = dependencies;
 
@@ -48,4 +45,4 @@
   }
 
   return { analysisRecords, filterAnalysisRecords, summarizeModes, analysisRows };
-})
+}

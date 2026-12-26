@@ -1,13 +1,12 @@
 /* Routine Runner Obsidian/Dataview UI adapter. */
-(async function ({ dv, app, moment, Notice, config }) {
+import RR from "./routine-runner.js";
+import createRoutineRunnerEmbed from "./routine-runner-embed.js";
+import createCache from "./routine/standalone-cache.js";
+
+export default async function run({ dv, app, moment, Notice, config }) {
 const DIR = dv.current().file.folder;
 const readDependency = path => app.vault.adapter.read(`${DIR}/${path}`);
-const loader = (0, eval)(await readDependency("shared/loader.js"))(readDependency);
-(0, eval)(await readDependency("routine-runner.js"));
-const RR = globalThis.RoutineRunner;
-const loadEmbed = await loader.load("routine-runner-embed.js");
-const RRE = await loadEmbed(loader);
-const createCache = await loader.load("routine/standalone-cache.js");
+const RRE = createRoutineRunnerEmbed(await readDependency("routine/shared.css"));
 RRE.installStyles(document);
 const DEFAULT_ESTIMATE_MS = config.defaultEstimateMs ?? RR.DEFAULT_ESTIMATE_MS;
 const REDRAW_INTERVAL_MS = config.redrawIntervalMs ?? 1000;
@@ -23,7 +22,7 @@ if (!style) {
   style.id = "routine-runner-style";
   document.head.appendChild(style);
 }
-style.textContent = await loader.read("routine/styles.css");
+style.textContent = await readDependency("routine/styles.css");
 
 // Dataview tears down and re-runs this whole block on a debounced timer whenever
 // any file in the vault changes (e.g. when we ourselves edit the routine note on
@@ -762,4 +761,4 @@ const cleanupView = () => {
   if (window[VIEW_LIFECYCLE_KEY] === cleanupView) delete window[VIEW_LIFECYCLE_KEY];
 };
 window[VIEW_LIFECYCLE_KEY] = cleanupView;
-})(globalThis.__routineRunnerEntry);
+}

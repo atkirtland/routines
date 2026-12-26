@@ -1,10 +1,7 @@
 const assert = require('assert');
-const fs = require('fs');
-const path = require('path');
-const vm = require('vm');
-const S = require('../schedule-runner.js');
-require('../routine-runner.js');
-const E = require('../routine-runner-embed.js');
+const { loadUI } = require("./modules.cjs");
+const S = require('../schedule-runner.js').default;
+const E = require("./modules.cjs").embed;
 class Element {
   constructor(tag, options = {}) { this.tag = tag; this.children = []; this.events = {}; this.style = { setProperty(name, value) { this[name] = value; } }; Object.assign(this, options, options.attr || {}); }
   appendChild(child) { if (child.parentNode) child.parentNode.children = child.parentNode.children.filter(node => node !== child); child.parent = this; child.parentNode = this; this.children.push(child); return child; }
@@ -54,12 +51,11 @@ async function setup(running = false, note = initial, extraFiles = [], sessions 
   if (sessions) files.set('Runner/cache/schedule-runner-state.yaml', JSON.stringify({ 'schedule-runner-state-version': 2, sessions }));
   const root = new Element('root'), body = new Element('body'), notices = [], routineOptions = [], reads = [], confirmations = [], opened = [];
   const versions = new Map();
-  const readModule = name => fs.readFileSync(path.join(__dirname, '..', name.slice('Runner/'.length)), 'utf8');
   const app = { workspace: { getLeaf: kind => ({ openFile: async (file, options) => opened.push({ kind, path: file.path, options }) }) }, metadataCache: { getFileCache: () => ({}), getFirstLinkpathDest: path => files.has(path) ? { path } : null }, internalPlugins: { plugins: {} }, vault: {
     getMarkdownFiles: () => [...files.keys()].filter(path => path.endsWith('.md')).map(path => ({ path })),
     getAbstractFileByPath: path => files.has(path) ? { path, stat: { mtime: versions.get(path) ?? 0 } } : null,
     read: async file => { reads.push(file.path); return files.get(file.path); }, modify: async (file, text) => { files.set(file.path, text); versions.set(file.path, (versions.get(file.path) ?? 0) + 1); },
-    create: async (path, text) => { files.set(path, text); return { path }; }, adapter: { exists: async path => files.has(path), stat: async path => versions.has(path) ? { mtime: versions.get(path) } : null, read: async path => path === 'Runner/schedule-runner.js' ? '(() => globalThis.ScheduleRunner)' : path === 'Runner/routine-runner-embed.js' ? '(() => globalThis.RoutineRunnerEmbed)' : (path.startsWith('Runner/schedule/') || path === 'Runner/shared/loader.js') ? readModule(path) : files.get(path) || '' },
+    create: async (path, text) => { files.set(path, text); return { path }; }, adapter: { exists: async path => files.has(path), stat: async path => versions.has(path) ? { mtime: versions.get(path) } : null, read: async path => files.get(path) || '' },
   } };
   const observers = new Map(), timers = new Map();
   let nextTimer = 0;
@@ -78,13 +74,15 @@ async function setup(running = false, note = initial, extraFiles = [], sessions 
     const observer = observers.get(target);
     observer?.callback([{ contentRect: { height } }], observer);
   };
-  const run = () => vm.runInNewContext(fs.readFileSync(require.resolve('../schedule-runner-ui.js'), 'utf8'), {
+  const run = () => loadUI({
     __scheduleRunnerEntry: { dv: { current: () => ({ file: { folder: 'Runner' } }), container: root, el: (_, text) => { throw new Error(text); } }, app,
       moment: Object.assign((value = clock.localDate ?? '2026-09-29') => ({ format: () => value, isValid: () => true }),
         { utc: (value = '2026-09-29') => ({ format: () => value, isValid: () => true }) }),
       Notice: class { constructor(message) { notices.push(message); } }, config: { registry: { version: 1, projects: {} }, ...configOverrides } },
-    ScheduleRunner: S, RoutineRunner: require('../routine-runner.js'), RoutineRunnerEmbed: { ...E, model: E.model, createRunState: E.createRunState, renderPurgeCacheButton() {}, renderSession(_host, options) { routineOptions.push(options); return { dispose() {} }; }, installStyles() {}, serializeSession: x => x, deserializeSession: x => x, runningSession: x => !!x?.running },
     document: { body, createElement: tag => new Element(tag), createElementNS: (_, tag) => new Element(tag) }, window, Date: clock, setTimeout, clearTimeout,
+  }, {
+    "schedule-runner.js": S,
+    "routine-runner-embed.js": () => ({ ...E, model: E.model, createRunState: E.createRunState, renderPurgeCacheButton() {}, renderSession(_host, options) { routineOptions.push(options); return { dispose() {} }; }, installStyles() {}, serializeSession: x => x, deserializeSession: x => x, runningSession: x => !!x?.running }),
   });
   await run();
   const tick = () => [...timers.values()].forEach(({ callback }) => callback());
@@ -129,7 +127,7 @@ async function setup(running = false, note = initial, extraFiles = [], sessions 
   await byLabel(pickerHost, 'Today').events.click();
   assert.match(pickerNotices.pop(), /Enable Obsidian/);
 
-  const selectionHost = new Element('div'), selectionState = {}, selectionTasks = require('../routine-runner.js').parseRoutineText('- [ ] Task').tasks;
+  const selectionHost = new Element('div'), selectionState = {}, selectionTasks = require('../routine-runner.js').default.parseRoutineText('- [ ] Task').tasks;
   let statusWrites = 0;
   const renderSelection = () => {
     selectionHost.empty();
@@ -1104,7 +1102,7 @@ async function setup(running = false, note = initial, extraFiles = [], sessions 
   assert.equal(latest.processedCount, 1);
   assert.equal(latest.actionHistory.length, 1);
   assert.equal(latest.totalLeafCount, 3);
-  assert(require('../routine-runner.js').flatten(latest.runTree).some(node => node.display === 'Next'), 'Added tasks join the live queue');
+  assert(require('../routine-runner.js').default.flatten(latest.runTree).some(node => node.display === 'Next'), 'Added tasks join the live queue');
   assert.equal(E.lineForKeys(liveContent, [0, 1], latest.activeLeafKey), 0, 'The current task still resolves for completion');
   await byLabel(live.root, 'Choose tasks').onclick();
   livePanel = find(live.root, x => x.cls === 'sb-task-picker');

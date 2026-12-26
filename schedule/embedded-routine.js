@@ -1,5 +1,5 @@
 /* Scheduled task links, embedded sessions, and task selection. */
-(async function ({
+export default async function ({
   SB, RR, RRE, viewState, STATE_PATH, app, moment, Notice, button, watch, onTaskRefresh,
   refreshTasks, render, selectDailyNote, readNextDay, updateRoutineControls, write,
 }) {
@@ -467,4 +467,4 @@
     taskEvidences, embeddedCoordinator, embeddedRuns, enqueueEmbedded, embeddedStateSnapshot,
     writeEmbeddedState, saveEmbeddedState, addEmbeddedRoutine, addTaskPicker, completeTask,
   };
-})
+}

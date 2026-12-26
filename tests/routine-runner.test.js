@@ -1,7 +1,7 @@
 const assert = require("assert");
 const path = require("path");
-const R = require(path.join(__dirname, "..", "routine-runner.js"));
-const E = require(path.join(__dirname, "..", "routine-runner-embed.js"));
+const R = require(path.join(__dirname, "..", "routine-runner.js")).default;
+const E = require("./modules.cjs").embed;
 
 // Task pause counts as unassigned time; runner pause excludes breaks and
 // preserves the task's previous running/paused state across serialization.

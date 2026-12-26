@@ -1,5 +1,5 @@
 /* Schedule Runner time-map component. */
-(function ({ SB, addAnalysisDays, analysisClock, analysisDuration, button, modes }) {
+export default function ({ SB, addAnalysisDays, analysisClock, analysisDuration, button, modes }) {
   // Absolute day numbers keep the weekly phase continuous through year boundaries.
   const mapDayNumber = date => Date.parse(`${date}T00:00:00Z`) / 86400000;
   const mapTurn = Math.PI * 2;
@@ -369,4 +369,4 @@
     updateCamera();
   }
   return renderTimeMap;
-})
+}

@@ -1,8 +1,5 @@
 /* Schedule Runner block editing. */
-(function (factory) {
-  if (typeof module === "object" && module.exports) module.exports = factory;
-  return factory;
-})(function (dependencies) {
+export default function (dependencies) {
   "use strict";
   const {
     TIME, DAY_MINUTES, MAX_CLOCK_MINUTE, actualState, actualIntervals, allBlockIds, appendActual,
@@ -367,4 +364,4 @@
     validateActualIntervals, startBlock, switchBlock, switchDepth, endBlock, doneTaskActuals,
     editActualTime, editActualRanges, editActualBody, replaceIfUnchanged,
   };
-})
+}

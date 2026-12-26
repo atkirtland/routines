@@ -1,8 +1,5 @@
 /* Standalone Routine Runner cache persistence, matching, and restoration. */
-(function (factory) {
-  if (typeof module === "object" && module.exports) module.exports = factory;
-  return factory;
-})(function (dependencies) {
+export default function (dependencies) {
   "use strict";
   const {
     CACHE_NAME, CACHE_PATH, CACHE_VERSION, Notice, RR, RRE, app, coordinator, state, viewGeneration,
@@ -424,4 +421,4 @@
     queueSave, scheduleCountSave, flushCountSave, removeSessionsForIds, hydrateSessions,
     resetMissingCache, initializeFromCache,
   };
-})
+}

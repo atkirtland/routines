@@ -1,9 +1,7 @@
 const assert = require("assert");
-const fs = require("fs");
-const vm = require("vm");
-const path = require("path");
-const E = require("../routine-runner-embed.js");
-const S = require("../schedule-runner.js");
+const { loadUI } = require("./modules.cjs");
+const E = require("./modules.cjs").embed;
+const S = require("../schedule-runner.js").default;
 
 // Exercise the adapter's date control and disk rehydration without Obsidian.
 class Element {
@@ -17,7 +15,6 @@ class Element {
   remove() { this.parent.children = this.parent.children.filter(x => x !== this); }
 }
 const find = (node, predicate) => predicate(node) ? node : node.children.map(x => find(x, predicate)).find(Boolean);
-const source = fs.readFileSync(path.join(__dirname, "../schedule-runner-ui.js"), "utf8");
 const files = new Map();
 const folders = new Set(["Runner"]);
 let today = "2026-09-27";
@@ -38,16 +35,17 @@ const app = {
       files.set(path, text); return { path };
     },
     modify: async (file, text) => files.set(file.path, text),
-    adapter: { read: async name => name === "Runner/schedule-runner.js" ? "(() => globalThis.ScheduleRunner)" : name === "Runner/routine-runner-embed.js" ? "(() => globalThis.RoutineRunnerEmbed)" : (name.startsWith("Runner/schedule/") || name === "Runner/shared/loader.js") ? fs.readFileSync(path.join(__dirname, "..", name.slice("Runner/".length)), "utf8") : "" },
+    adapter: { read: async () => "" },
   },
 };
 async function load(cacheDir) {
   const root = new Element("root");
-  await vm.runInNewContext(source, {
+  await loadUI({
     __scheduleRunnerEntry: { dv: { current: () => ({ file: { folder: "Runner" } }), container: root, el: (_tag, text) => { throw new Error(text); } }, app, moment, Notice: class {}, config: { registry: {}, cacheDir } },
-    ScheduleRunner: { ...S, validateRegistry: () => ({ ok: true }) },
-    RoutineRunnerEmbed: { cachePath: E.cachePath, ensureCacheFolder: E.ensureCacheFolder, installStyles() {}, serializeSession: x => x, deserializeSession: x => x },
     document: { createElement: tag => new Element(tag) }, window: {}, setTimeout, clearTimeout,
+  }, {
+    "schedule-runner.js": { ...S, validateRegistry: () => ({ ok: true }) },
+    "routine-runner-embed.js": () => ({ cachePath: E.cachePath, ensureCacheFolder: E.ensureCacheFolder, installStyles() {}, serializeSession: x => x, deserializeSession: x => x }),
   });
   return root;
 }

@@ -1,8 +1,5 @@
 /* Selection for the routine runners. */
-(function (factory) {
-  if (typeof module === "object" && module.exports) module.exports = factory;
-  return factory;
-})(function (dependencies) {
+export default function (dependencies) {
   "use strict";
   const { requireCore, enabledLeaves } = dependencies;
 
@@ -405,4 +402,4 @@
     durationPicker, showTaskEditMenu, renderBreadcrumbs, renderPurgeCacheButton, renderNotePicker,
     renderSelection, configuredTaskStatuses, showStatusMenu,
   };
-})
+}

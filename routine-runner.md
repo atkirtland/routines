@@ -14,10 +14,6 @@ const config = {
   redrawIntervalMs: 1000,
 };
 const uiPath = `${dv.current().file.folder}/routine-runner-ui.js`;
-globalThis.__routineRunnerEntry = { dv, app, moment, Notice, config };
-try {
-  (0, eval)(await app.vault.adapter.read(uiPath));
-} finally {
-  delete globalThis.__routineRunnerEntry;
-}
+const { default: run } = await import(app.vault.adapter.getResourcePath(uiPath));
+await run({ dv, app, moment, Notice, config });
 ```

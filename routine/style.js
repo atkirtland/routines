@@ -1,8 +1,5 @@
 /* Style for the routine runners. */
-(function (factory) {
-  if (typeof module === "object" && module.exports) module.exports = factory;
-  return factory;
-})(function (dependencies) {
+export default function (dependencies) {
   "use strict";
   const { SHARED_CSS, primeDurationSound } = dependencies;
 
@@ -29,4 +26,4 @@
   }
 
   return { installStyles };
-})
+}

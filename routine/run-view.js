@@ -1,8 +1,5 @@
 /* Run view for the routine runners. */
-(function (factory) {
-  if (typeof module === "object" && module.exports) module.exports = factory;
-  return factory;
-})(function (dependencies) {
+export default function (dependencies) {
   "use strict";
   const {
     requireCore, crossedPlannedDuration, notifyDurationEnd, primeDurationSound, renderBreadcrumbs,
@@ -459,4 +456,4 @@
   }
 
   return { renderRunCard, renderSummary, renderRunner, renderSession };
-})
+}

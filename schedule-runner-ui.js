@@ -1,5 +1,35 @@
 /* Schedule Runner Obsidian/Dataview UI adapter. */
-(async function ({ dv, app, moment, Notice, config }) {
+import SB from "./schedule-runner.js";
+import RR from "./routine-runner.js";
+import createRoutineRunnerEmbed from "./routine-runner-embed.js";
+import createEmbeddedRoutine from "./schedule/embedded-routine.js";
+import createTimeline from "./schedule/timeline.js";
+import createTimeMap from "./schedule/time-map.js";
+import createAnalysis from "./schedule/analysis.js";
+
+const MODULE_PATHS = [
+  "schedule-runner.js",
+  "routine-runner.js",
+  "routine-runner-embed.js",
+  "routine/run-view.js",
+  "routine/selection.js",
+  "routine/session.js",
+  "routine/style.js",
+  "routine/task-editing.js",
+  "schedule/analysis-model.js",
+  "schedule/analysis.js",
+  "schedule/block-editing.js",
+  "schedule/blocks.js",
+  "schedule/embedded-routine.js",
+  "schedule/modes.js",
+  "schedule/registry.js",
+  "schedule/time-map.js",
+  "schedule/timeline.js",
+  "shared/cache.js",
+  "shared/notifications.js",
+];
+
+export default async function run({ dv, app, moment, Notice, config }) {
 const DIR = dv.current().file.folder;
 const container = dv.container;
 const configKey = JSON.stringify(config);
@@ -28,17 +58,10 @@ const readDependency = async name => {
 const UNDO_KEY = "__scheduledBlocksUndo";
 
 try {
-  const loader = (0, eval)(await readDependency("shared/loader.js"))(readDependency);
-  const loadComponent = async (name, dependencies) => {
-    const factory = await loader.load("schedule/" + name);
-    return factory(dependencies);
-  };
-  const loadCore = await loader.load("schedule-runner.js");
-  const SB = await loadCore(loader);
-  (0, eval)(await readDependency("routine-runner.js"));
-  const RR = globalThis.RoutineRunner;
-  const loadEmbed = await loader.load("routine-runner-embed.js");
-  const RRE = await loadEmbed(loader);
+  // Native modules are cached by Obsidian until the application reloads.
+  // Track their vault timestamps so a changed dependency invalidates the mount.
+  await Promise.all(MODULE_PATHS.map(name => watchSource(`${DIR}/${name}`)));
+  const RRE = createRoutineRunnerEmbed(await readDependency("routine/shared.css"));
   const STATE_PATH = RRE.cachePath(config.cacheDir, DIR, "schedule-runner-state.yaml");
   RRE.installStyles(document);
   const modePath = config.modesPath ?? "config/time/modes.json";
@@ -124,7 +147,7 @@ try {
   viewState.closedTaskPickers = new Set();
   root.empty(); root.addClass("sb-root");
   const style = document.createElement("style");
-  style.textContent = await loader.read("schedule/styles.css");
+  style.textContent = await readDependency("schedule/styles.css");
   root.appendChild(style);
 
   const button = (label, fn, disabled = false) => { const b = document.createElement("button"); b.textContent = label; b.disabled = disabled; b.onclick = fn; return b; };
@@ -225,14 +248,14 @@ try {
   const {
     taskEvidences, embeddedCoordinator, embeddedRuns, enqueueEmbedded, embeddedStateSnapshot,
     writeEmbeddedState, saveEmbeddedState, addEmbeddedRoutine, addTaskPicker, completeTask,
-  } = await loadComponent("embedded-routine.js", {
+  } = await createEmbeddedRoutine({
     SB, RR, RRE, viewState, STATE_PATH, app, moment, Notice, button, watch,
     onTaskRefresh, refreshTasks, render, selectDailyNote, readNextDay, updateRoutineControls, write,
   });
 
   viewState.timelinePosition = null;
   viewState.requestedTimelineEnd = 0;
-  const renderTimeline = await loadComponent("timeline.js", {
+  const renderTimeline = await createTimeline({
     SB, viewState, moment, Notice, minuteOnDate, openMinute, clockLabel, button, utcPicker,
     updateRoutineControls, modes, categoryLabel, addTaskPicker, textPicker, isSleep,
   });
@@ -264,8 +287,8 @@ try {
     for (const heading of headings) head.createEl("th", { text: heading, attr: { scope: "col" } });
     return table.createEl("tbody");
   }
-  const renderTimeMap = await loadComponent("time-map.js", { SB, addAnalysisDays, analysisClock, analysisDuration, button, modes });
-  const renderTimeViews = await loadComponent("analysis.js", {
+  const renderTimeMap = await createTimeMap({ SB, addAnalysisDays, analysisClock, analysisDuration, button, modes });
+  const renderTimeViews = await createAnalysis({
     SB, modes, isSleep, viewState, analysisStorageKey, app, config, moment, button, addAnalysisDays,
     analysisClock, analysisDuration, validAnalysisDate, analysisTable, openSource, openMinute,
     pathForDate, stamp, updateRoutineControls, renderTimeMap,
@@ -760,4 +783,4 @@ try {
 } catch (error) {
   dv.el("div", error.stack || error.message, { cls: "sb-error" });
 }
-})(globalThis.__scheduleRunnerEntry);
+}
