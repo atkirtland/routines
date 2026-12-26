@@ -99,6 +99,7 @@ try {
   }
   let analysisRevision = 0;
   let paintCalendarFilter = () => {};
+  let paintDateSelector = () => {};
   const analysisDependencies = new Map();
   let switchSource = null, startSince = null, scrollToSelector = false;
   let taskPickerKey = null;
@@ -127,9 +128,19 @@ try {
     .sb-log-row{cursor:pointer}
     .sb-log-actions:not([hidden]){position:sticky;top:0;z-index:3;background:var(--background-primary);padding:.35em 0}
     .sb-log-row[aria-selected=true]{background:var(--background-secondary)}
-    .sb-header-summary{flex:1 1 auto;min-width:0}
-    .sb-header-summary strong{min-width:0;overflow-wrap:anywhere}
-    .sb-row [role=tab][aria-selected=true]{outline:2px solid var(--interactive-accent)}
+    .sb-header,.sb-view-header{justify-content:space-between;gap:.4em}
+    .sb-segments{display:inline-flex;align-items:stretch;gap:0;padding:2px;border:1px solid var(--background-modifier-border);border-radius:7px;background:var(--background-secondary)}
+    .sb-segments button{border:0;box-shadow:none;background:transparent;border-radius:5px;padding:4px 9px;white-space:nowrap}
+    .sb-segments button[aria-selected=true]{background:var(--interactive-accent);color:var(--text-on-accent)}
+    .sb-segments button:focus-visible{outline:2px solid var(--interactive-accent);outline-offset:2px}
+    .sb-utilities{margin-inline-start:auto;gap:.2em}
+    .sb-utilities button{font-size:1.15em;min-width:2em;padding:3px 6px}
+    .sb-filter-row{gap:.4em}
+    .sb-filter-row input[type=search]{flex:1 1 9em;min-width:0}
+    .sb-disclosure{flex:1 1 100%;min-width:0;padding:.5em;border:1px solid var(--background-modifier-border);border-radius:6px;background:var(--background-secondary);overflow-wrap:anywhere}
+    .sb-disclosure[hidden],.sb-disclosure .sb-row[hidden],.sb-calendar-tools[hidden],.sb-filter-row input[hidden]{display:none}
+    .sb-calendar-tools:empty,.sb-calendar-tools>div:empty{display:none}
+    .sb-calendar-tools>div:not([hidden]):not(:empty){display:flex;gap:.4em;flex-wrap:wrap}
     .sb-edge{position:absolute;left:0;width:100%;height:min(5px,25%);cursor:ns-resize}.sb-edge-start{top:0}.sb-edge-end{bottom:0}
     .sb-range-preview{position:absolute;inset-inline:0;background:var(--text-selection);pointer-events:none}
     .sb-detail-time{position:relative;min-height:1.25em}
@@ -142,8 +153,9 @@ try {
     .sb-day[data-since=true] .sb-note{cursor:pointer}
     .sb-day[data-since=true] .sb-now{pointer-events:auto;cursor:crosshair}
     .sb-now button{position:absolute;right:0;bottom:0;pointer-events:auto;font-size:.75em}
+    .sb-now button[hidden]{display:none}
     .sb-timeline>.sb-row{margin-bottom:.4em}
-    .sb-timeline>.sb-row[hidden]{display:none}
+    .sb-timeline>.sb-row[hidden],.sb-timeline>.sb-row:has(.sb-detail-actions:empty):has(.sb-drag-time[hidden]){display:none}
     .sb-analysis-scroll{overflow-x:auto;padding-inline-end:1em}
     .sb-analysis-chart{display:grid;grid-template-columns:7em 6em minmax(0,1fr);gap:4px .5em;align-items:center}
     .sb-analysis-axis,.sb-analysis-track{position:relative}
@@ -218,6 +230,16 @@ try {
   });
   const clockLabel = value => value.replace(/(\d{2})$/, ":$1");
   const minuteOnDate = (date, now = new Date()) => Math.floor((now - new Date(`${date}T00:00:00Z`)) / 60000);
+  // An unfinished block on yesterday's note may still be running after local
+  // midnight, until activity starts on today's note.
+  const openMinute = (date, nextDay, now = new Date(), today = moment().format("YYYY-MM-DD")) => {
+    const minute = minuteOnDate(date, now);
+    if (minute < 0 || minute > SB.MAX_CLOCK_MINUTE) return null;
+    if (date === today) return minute;
+    if (addAnalysisDays(date, 1) !== today) return null;
+    const newerActivity = nextDay?.text && SB.actualIntervals(nextDay.text).some(item => item.start <= minute - SB.DAY_MINUTES);
+    return newerActivity ? null : minute;
+  };
   const currentClock = () => {
     const minute = minuteOnDate(selectedDate);
     const withinNote = minute >= 0 && minute <= SB.MAX_CLOCK_MINUTE;
@@ -713,26 +735,27 @@ try {
   });
 
   let timelinePosition = null, requestedTimelineEnd = 0, restoreNowAfterAttach, disposeTimeline;
-  function renderTimeline({ panel, text, nextDay, openPicker, save, recordActual, saveActualRanges, plannedFor, addBlockActions }) {
+  function renderTimeline({ panel, toolbar, text, nextDay, openPicker, save, recordActual, saveActualRanges, plannedFor, addBlockActions }) {
     const plans = SB.planIntervals(text, nextDay), actuals = SB.actualIntervals(text, nextDay);
     let today = selectedDate === moment().format("YYYY-MM-DD");
     const minuteNow = () => minuteOnDate(selectedDate);
+    const hasOpenBlocks = actuals.some(item => item.end == null);
+    const liveMinute = () => today || hasOpenBlocks ? openMinute(selectedDate, nextDay) : null;
+    let live = today || liveMinute() != null;
     const scale = 2, day = SB.DAY_MINUTES;
     const clock = m => clockLabel(SB.clockMinute(m));
     const endMinute = item => item.end == null ? null : SB.overnightEnd(item.start, item.end);
     const host = panel.createDiv({ cls: "sb-timeline" });
-    const bar = host.createDiv({ cls: "sb-row" });
     let clickedId = null, choosingSince = false, sinceMinute = null;
     let region = false, selected = new Set(), selectedLane;
     const regionButton = button("Select region", () => {
       cancelSince();
-      region = !region; clickedId = null; selected.clear(); paintSelection();
-      detailActions.empty(); inspectedTime.textContent = ""; updateDetailActions = null;
+      region = !region; clearSelection();
       for (const lane of [planLane, actualLane]) lane.setAttribute("data-region", String(region));
       regionButton.setAttribute("aria-pressed", String(region));
       regionButton.textContent = region ? "Finish selecting" : "Select region";
     });
-    bar.appendChild(regionButton);
+    toolbar.appendChild(regionButton);
     const sinceRow = host.createDiv({ cls: "sb-row" });
     sinceRow.hidden = true;
     const sinceHint = sinceRow.createSpan({ text: "Select a start time on the timeline" });
@@ -805,8 +828,7 @@ try {
         regionButton.setAttribute("aria-pressed", "false");
         for (const lane of [planLane, actualLane]) lane.setAttribute("data-region", "false");
       }
-      clickedId = null; selected.clear(); paintSelection();
-      detailActions.empty(); inspectedTime.textContent = ""; updateDetailActions = null;
+      clearSelection();
     }
     const axis = grid.createDiv(), planLane = grid.createDiv({ cls: "sb-lane" }), actualLane = grid.createDiv({ cls: "sb-lane" });
     const planNotes = planLane.createDiv({ cls: "sb-lane-notes" });
@@ -825,7 +847,7 @@ try {
         nextTick += 60;
       }
     }
-    const latest = [...plans, ...actuals].reduce((end, item) => Math.max(end, endMinute(item) ?? item.start), today ? minuteNow() : 0);
+    const latest = [...plans, ...actuals].reduce((end, item) => Math.max(end, endMinute(item) ?? item.start), live ? minuteNow() : 0);
     extendTimeline(Math.max(requestedTimelineEnd, day + 360, Math.ceil((latest + 60) / 60) * 60));
     const place = (el, start, end) => {
       el.style.top = start * scale + "px";
@@ -834,7 +856,7 @@ try {
     const label = (item, actual) => {
       const { start, end, entry } = item;
       let timing = clock(start) + "–" + (end == null ? actual ? "active" : "?" : clock(end));
-      const until = endMinute(item) ?? (actual && today ? minuteNow() : null);
+      const until = endMinute(item) ?? (actual ? liveMinute() : null);
       if (until != null) {
         const minutes = until - start;
         if (minutes >= 0) {
@@ -892,7 +914,7 @@ try {
         columns.length = 0; cluster = [];
       };
       const segments = items.flatMap(item => {
-        const end = endMinute(item) ?? (actual ? Math.max(item.start, today ? minuteNow() : day) : item.start + 1);
+        const end = endMinute(item) ?? (actual ? Math.max(item.start, liveMinute() ?? day) : item.start + 1);
         const segments = [{ item, start: item.start, end }];
         // Older wrapped ranges still appear alongside their early-morning neighbors.
         if (actual && item.end > 0 && item.end < item.start && item.start < day)
@@ -961,6 +983,10 @@ try {
       for (const [id, box] of [...actualLayout.boxes, ...actualLayout.mirrors])
         box.setAttribute("aria-pressed", String(selectedLane === actualLane && selected.has(id)));
     }
+    function clearSelection() {
+      clickedId = null; selected.clear(); paintSelection();
+      detailActions.empty(); inspectedTime.textContent = ""; updateDetailActions = null;
+    }
     function selectBlock(item, lane) {
       clickedId = item.entry.id;
       if (selectedLane !== lane || !selected.has(item.entry.id)) selected = new Set([item.entry.id]);
@@ -1001,11 +1027,12 @@ try {
       const status = actual ? "" : timingStatus(item);
       if (status) detailActions.createSpan({ text: status });
       updateDetailActions = addTimelineActions(detailActions, detailActions, item, actual);
+      detailActions.appendChild(button("Close", clearSelection));
     }
     let gesture = null;
     const minuteAt = event => Math.max(0, Math.min(viewEnd, Math.round((event.clientY - grid.getBoundingClientRect().top) / scale)));
     const edgesOf = items => items.flatMap(p => [p.start, p.end, endMinute(p)]).filter(Number.isFinite).sort((a, b) => a - b);
-    const withNow = edges => today && selectedDate === moment().format("YYYY-MM-DD") ? [...edges, minuteNow()] : edges;
+    const withNow = edges => liveMinute() != null && live ? [...edges, minuteNow()] : edges;
     function nearbyEdge(minute, edges, min, max) {
       let match, closest = 3;
       for (const edge of edges) {
@@ -1049,7 +1076,7 @@ try {
     }
     function previewBlock(item, start, end, actual) {
       const boxes = actual ? actualLayout.boxes : planBoxes;
-      const displayedEnd = end ?? (actual ? Math.max(start, today ? minuteNow() : day) : start + 1);
+      const displayedEnd = end ?? (actual ? Math.max(start, liveMinute() ?? day) : start + 1);
       place(boxes.get(item.entry.id), start, displayedEnd);
       const mirror = actual && actualLayout.mirrors.get(item.entry.id);
       if (mirror) {
@@ -1085,7 +1112,7 @@ try {
           let start = p.start, end = originalEnd;
           if (g.mode === "move") { start += delta; if (end != null) end += delta; }
           else if (g.mode === "start" && delta) {
-            const latestStart = end != null ? end - 1 : g.actual && today ? Math.max(start, minuteNow()) : viewEnd - 1;
+            const latestStart = end != null ? end - 1 : g.actual && live ? Math.max(start, minuteNow()) : viewEnd - 1;
             start = snap(start + delta, edges, 0, latestStart);
           } else if (g.mode === "end" && delta) end = snap(originalEnd == null ? at : originalEnd + delta, edges, start + 1);
           previewBlock(p, start, end, g.actual);
@@ -1158,7 +1185,7 @@ try {
       };
     }
     const position = (minute) => { view.scrollTop = minute * scale - view.clientHeight / 2; };
-    if (today) {
+    if (live) {
       const line = grid.createDiv({ cls: "sb-now" });
       sinceButton = button("Add since…", event => {
         event?.stopPropagation();
@@ -1169,8 +1196,9 @@ try {
         if (choosingSince) { event.stopPropagation(); chooseSince(minuteNow()); }
       };
       line.appendChild(sinceButton);
+      sinceButton.hidden = !today;
       const goToNow = button("Go to now", () => position(minuteNow()));
-      bar.appendChild(goToNow);
+      toolbar.appendChild(goToNow);
       let previousMinute, timer, observer;
       const stopClock = () => {
         if (timer == null) return;
@@ -1179,9 +1207,13 @@ try {
       };
       const tick = () => {
         if (!host.isConnected) { stopClock(); return; }
-        if (selectedDate !== moment().format("YYYY-MM-DD")) {
+        if (today && selectedDate !== moment().format("YYYY-MM-DD")) {
           today = false;
           cancelSince();
+          sinceButton.hidden = true;
+        }
+        if (liveMinute() == null) {
+          live = false;
           line.remove();
           goToNow.remove();
           actualLayout = renderActuals();
@@ -1206,12 +1238,12 @@ try {
         }
       };
       const resumeClock = () => {
-        if (!today || !host.isConnected) return;
+        if (!live || !host.isConnected) return;
         tick();
-        if (today && timer == null && typeof window.setInterval === "function") timer = window.setInterval(tick, 15000);
+        if (live && timer == null && typeof window.setInterval === "function") timer = window.setInterval(tick, 15000);
       };
       const restoreNowIfReset = () => {
-        if (today && view.clientHeight && view.scrollTop === 0) position(minuteNow());
+        if (live && view.clientHeight && view.scrollTop === 0) position(minuteNow());
       };
       let wasVisible = view.clientHeight > 0;
       if (wasVisible) position(minuteNow());
@@ -1238,7 +1270,7 @@ try {
       else position(plans[0]?.start ?? actuals[0]?.start ?? 720);
     }
     view.onscroll = () => {
-      if (!today) timelinePosition = { path: dailyPath, top: view.scrollTop };
+      if (!live) timelinePosition = { path: dailyPath, top: view.scrollTop };
       if (view.clientHeight && viewEnd < SB.MAX_CLOCK_MINUTE && view.scrollHeight - view.scrollTop - view.clientHeight <= 60 * scale) {
         extendTimeline(viewEnd + day);
         requestedTimelineEnd = viewEnd;
@@ -1273,12 +1305,41 @@ try {
     for (const heading of headings) head.createEl("th", { text: heading, attr: { scope: "col" } });
     return table.createEl("tbody");
   }
-  function renderTimeViews({ controls, calendar, log, report, changeDate, selectRecord, renderRecordActions }) {
+  function renderTimeViews({ controls, calendar, calendarTools, log, report, changeDate, selectRecord, renderRecordActions }) {
     analysisFilters ??= { from: selectedDate, to: selectedDate, tags: "" };
-    const from = controls.createEl("label", { text: "From " }).createEl("input", { type: "date", value: analysisFilters.from, attr: { "aria-label": "Analysis start date" } });
-    const to = controls.createEl("label", { text: "To " }).createEl("input", { type: "date", value: analysisFilters.to, attr: { "aria-label": "Analysis end date" } });
-    const tags = controls.createEl("label", { text: "Tags " }).createEl("input", { type: "search", value: analysisFilters.tags, placeholder: "e.g. w,p", attr: { "aria-label": "Filter activity tags" } });
+    const rangeButton = controls.appendChild(button("", () => setRangeOpen(rangeOptions.hidden)));
+    rangeButton.setAttribute("aria-label", "Date range");
+    const tags = controls.createEl("input", { type: "search", value: analysisFilters.tags, placeholder: "Filter tags…", attr: { "aria-label": "Filter activity tags" } });
     tags.title = "Match tag text, ignoring case. Use commas for alternatives.";
+    const rangeOptions = controls.createDiv({ cls: "sb-row sb-disclosure" });
+    const setRangeOpen = open => {
+      rangeOptions.hidden = !open;
+      rangeButton.setAttribute("aria-expanded", String(open));
+    };
+    setRangeOpen(false);
+    const presets = rangeOptions.createDiv({ cls: "sb-row" });
+    const singleDateRow = rangeOptions.createDiv({ cls: "sb-row" });
+    const dateInput = singleDateRow.createEl("label", { text: "Date " }).createEl("input", { type: "date", value: selectedDate, attr: { "aria-label": "Daily note date" } });
+    const rangeFields = rangeOptions.createDiv({ cls: "sb-row" });
+    const from = rangeFields.createEl("label", { text: "From " }).createEl("input", { type: "date", value: analysisFilters.from, attr: { "aria-label": "Analysis start date" } });
+    const to = rangeFields.createEl("label", { text: "To " }).createEl("input", { type: "date", value: analysisFilters.to, attr: { "aria-label": "Analysis end date" } });
+    const today = () => moment().format("YYYY-MM-DD");
+    const weekStart = date => addAnalysisDays(date, -((new Date(`${date}T00:00:00Z`).getUTCDay() + 6) % 7));
+    const updateRangeLabel = () => {
+      const date = today();
+      const first = from.value < to.value ? from.value : to.value;
+      const last = from.value < to.value ? to.value : from.value;
+      const label = activeTab === "Block details" ? selectedDate === date ? "Today" : selectedDate : first === date && last === date ? "Today" : last === date && first === addAnalysisDays(date, -6) ? "Last 7 days" : last === date && first === weekStart(date) ? "This week" : first === last ? first : `${first} – ${last}`;
+      rangeButton.textContent = label + " ▾";
+      rangeButton.title = activeTab === "Block details" ? selectedDate : `${first} – ${last}`;
+    };
+    paintDateSelector = () => {
+      const details = activeTab === "Block details";
+      tags.hidden = presets.hidden = rangeFields.hidden = details;
+      updateRangeLabel();
+    };
+    paintDateSelector();
+    rangeOptions.appendChild(button("Close", () => setRangeOpen(false)));
     const content = report;
     const overview = calendar.createDiv();
     const logContent = log.createDiv();
@@ -1286,6 +1347,7 @@ try {
     updateRoutineControls.push(() => updateLogActions?.());
     const setFilters = () => {
       Object.assign(analysisFilters, { from: from.value, to: to.value, tags: tags.value });
+      updateRangeLabel();
       try { sessionStorage.setItem(analysisStorageKey, JSON.stringify(analysisFilters)); } catch (_) {}
     };
     function draw() {
@@ -1307,6 +1369,7 @@ try {
       const extent = Math.ceil(last / 180) * 180;
       const singleDay = dates.length === 1 && dates[0] === selectedDate;
       overview.hidden = singleDay;
+      calendarTools.hidden = !singleDay;
       for (const child of calendar.children) if (child !== overview) child.hidden = !singleDay;
       paintCalendarFilter();
       overview.createEl("h3", { text: "Daily timeline" });
@@ -1338,6 +1401,12 @@ try {
             details.textContent = description;
             overviewActions.empty();
             overviewActions.appendChild(button("Edit block", () => selectRecord(record, draw)));
+            overviewActions.appendChild(button("Close", () => {
+              selectedBar?.setAttribute("aria-pressed", "false");
+              selectedBar = null;
+              details.textContent = "UTC clocks on each Daily Note. Select a line to see activity details.";
+              overviewActions.empty();
+            }));
           }));
           bar.addClass("sb-analysis-bar");
           bar.title = description;
@@ -1369,6 +1438,7 @@ try {
         updateLogActions = renderRecordActions(actions, chosen);
         if (!updateLogActions) actions.createSpan({ cls: "sb-error", text: "Block editing is unavailable for this record." });
         actions.appendChild(button("Open source", () => openSource(chosen.path, chosen.line)));
+        actions.appendChild(button("Close", () => { selectedRecord = null; draw(); }));
       }
       const ordered = [...filtered].sort((a, b) => b.date.localeCompare(a.date) || b.start - a.start);
       for (const record of ordered) {
@@ -1427,7 +1497,7 @@ try {
           const path = pathForDate(date), text = await readDay(date);
           if (text != null) {
             const nextDay = { text: await readDay(addAnalysisDays(date, 1)), isSleep };
-            const openEnd = date === today ? minuteOnDate(date, now) : null;
+            const openEnd = openMinute(date, nextDay, now, today);
             for (const record of SB.analysisRecords(text, date, openEnd, nextDay)) data.push({ ...record, path, sourceStamp: paths.get(path) });
           }
           if (date === last) break;
@@ -1446,14 +1516,16 @@ try {
       if (validAnalysisDate(from.value) && from.value === to.value) return changeDate(from.value);
       return load();
     };
-    const setRange = (start, end) => { from.value = start; to.value = end; return updateRange(); };
-    const today = () => moment().format("YYYY-MM-DD");
-    controls.appendChild(button("Today", () => setRange(today(), today())));
-    controls.appendChild(button("Last 7 days", () => setRange(addAnalysisDays(today(), -6), today())));
-    controls.appendChild(button("This week", () => {
-      const date = today(), weekday = new Date(`${date}T00:00:00Z`).getUTCDay();
-      return setRange(addAnalysisDays(date, -((weekday + 6) % 7)), date);
-    }));
+    const setRange = (start, end) => { from.value = start; to.value = end; setRangeOpen(false); return updateRange(); };
+    dateInput.onchange = () => {
+      const value = dateInput.value;
+      if (!validAnalysisDate(value)) { dateInput.value = selectedDate; return; }
+      dateInput.disabled = true;
+      return setRange(value, value);
+    };
+    presets.appendChild(button("Today", () => setRange(today(), today())));
+    presets.appendChild(button("Last 7 days", () => setRange(addAnalysisDays(today(), -6), today())));
+    presets.appendChild(button("This week", () => setRange(weekStart(today()), today())));
     from.onchange = to.onchange = updateRange;
     tags.oninput = () => { setFilters(); selectedRecord = null; draw(); };
     refreshAnalysis = load;
@@ -1465,39 +1537,41 @@ try {
     selectDailyNote();
     disposeTimeline?.();
     disposeTimeline = restoreNowAfterAttach = null;
-    paintCalendarFilter = () => {};
+    paintCalendarFilter = paintDateSelector = () => {};
     refreshAnalysis = null;
     taskViews.clear();
     updateRoutineControls.length = 0;
     watch(dailyPath);
     embeddedCoordinator.disposers.splice(0).forEach(dispose => dispose());
     [...root.children].filter(x => x !== style).forEach(x => x.remove());
-    const title = root.createEl("div", { cls: "sb-row" });
-    const summary = title.createDiv({ cls: "sb-row sb-header-summary" });
-    const dateLabel = summary.createEl("label", { text: "Daily note " });
-    const dateInput = dateLabel.createEl("input", { type: "date", value: selectedDate });
-    dateInput.setAttribute("aria-label", "Daily note date");
+    const title = root.createEl("div", { cls: "sb-row sb-header" });
+    const tabs = title.createDiv({ cls: "sb-segments" });
+    const utilities = title.createDiv({ cls: "sb-row sb-utilities" });
+    const summary = root.createDiv({ cls: "sb-row sb-disclosure" });
+    summary.hidden = true;
+    const more = button("⋯", () => {
+      summary.hidden = !summary.hidden;
+      more.setAttribute("aria-expanded", String(!summary.hidden));
+    });
+    more.setAttribute("aria-label", "Daily note settings");
+    more.setAttribute("aria-expanded", "false");
+    more.title = "Daily note settings";
     const changeDate = async value => {
-      if (!moment(value, "YYYY-MM-DD", true).isValid()) { dateInput.value = selectedDate; return; }
-      dateInput.disabled = true;
+      if (!moment(value, "YYYY-MM-DD", true).isValid()) return;
       clearTimeout(embeddedCoordinator.saveTimer);
       selectedDate = value; switchSource = startSince = null; timelinePosition = null; requestedTimelineEnd = 0;
       taskPickerKey = null;
       await writeEmbeddedState(embeddedStateSnapshot());
       await enqueueEmbedded(async () => { selectDailyNote(); await render(); });
     };
-    dateInput.onchange = () => {
-      const value = dateInput.value;
-      if (!validAnalysisDate(value)) { dateInput.value = selectedDate; return; }
-      analysisFilters = { from: value, to: value, tags: analysisFilters?.tags || "" };
-      selectedRecord = null;
-      return changeDate(value);
-    };
     summary.createEl("strong", { text: `Local Daily Note · UTC block clocks · ${dailyPath}` });
-    title.appendChild(button("Open daily note", () => openSource(dailyPath), !file));
-    title.appendChild(button("Refresh", () => { selectedRecord = null; return render(); }));
+    summary.appendChild(button("Open daily note", () => openSource(dailyPath), !file));
+    const filters = root.createDiv({ cls: "sb-row sb-filter-row" });
+    const refresh = utilities.appendChild(button("↻", () => { selectedRecord = null; return render(); }));
+    refresh.setAttribute("aria-label", "Refresh"); refresh.title = "Refresh";
     const undo = window[UNDO_KEY];
-    title.appendChild(button(undo?.timeEdit && undo.path === dailyPath ? "Undo time change" : "Undo", async () => {
+    const undoLabel = undo?.timeEdit && undo.path === dailyPath ? "Undo time change" : "Undo";
+    const undoButton = utilities.appendChild(button("↶", async () => {
       if (!undo || window[UNDO_KEY] !== undo || undo.path !== dailyPath || Date.now() > undo.expires) return;
       const current = await app.vault.read(file), result = SB.replaceIfUnchanged(current, undo);
       if (!result.ok) return new Notice("Undo skipped: the generated line was edited");
@@ -1523,12 +1597,14 @@ try {
       }
       window[UNDO_KEY] = null; selectedRecord = null; await render();
     }, !undo || undo.path !== dailyPath || Date.now() > undo.expires));
-    const tabs = root.createDiv({ cls: "sb-row" });
+    undoButton.setAttribute("aria-label", undoLabel); undoButton.title = undoLabel;
+    utilities.appendChild(more);
     tabs.setAttribute("role", "tablist");
     tabs.setAttribute("aria-label", "Schedule view");
     const names = ["Time", "Block details"], panels = new Map();
     const showTab = name => {
       activeTab = name;
+      paintDateSelector();
       for (const [label, { control, panel }] of panels) {
         panel.hidden = label !== name;
         control.setAttribute("aria-selected", String(label === name));
@@ -1554,8 +1630,10 @@ try {
       panels.set(name, { control, panel });
     }
     const timePanel = panels.get("Time").panel;
-    const filters = timePanel.createDiv({ cls: "sb-row" });
-    const viewTabs = timePanel.createDiv({ cls: "sb-row" });
+    const viewHeader = timePanel.createDiv({ cls: "sb-row sb-view-header" });
+    const viewTabs = viewHeader.createDiv({ cls: "sb-segments" });
+    const calendarToolsHost = viewHeader.createDiv({ cls: "sb-calendar-tools" });
+    const calendarTools = calendarToolsHost.createDiv();
     viewTabs.setAttribute("role", "tablist");
     viewTabs.setAttribute("aria-label", "Time view");
     calendarPanel = timePanel.createDiv({ cls: "sb-panel" });
@@ -1570,6 +1648,7 @@ try {
       timeView = name;
       const result = showTab("Time");
       logPanel.hidden = name !== "Log";
+      calendarToolsHost.hidden = name !== "Calendar";
       for (const [label, control] of viewControls) {
         control.setAttribute("aria-selected", String(label === name));
         control.tabIndex = label === name ? 0 : -1;
@@ -1590,6 +1669,7 @@ try {
       control.tabIndex = name === timeView ? 0 : -1;
     }
     logPanel.hidden = timeView !== "Log";
+    calendarToolsHost.hidden = timeView !== "Calendar";
     await showTab(activeTab);
     let renderRecordActions = () => {};
     const selectRecord = async (record, redraw) => {
@@ -1601,7 +1681,7 @@ try {
       showTimeView("Log");
       redraw();
     };
-    const loadTime = () => renderTimeViews({ controls: filters, calendar: calendarPanel, log: logPanel, report, changeDate, selectRecord,
+    const loadTime = () => renderTimeViews({ controls: filters, calendar: calendarPanel, calendarTools, log: logPanel, report, changeDate, selectRecord,
       renderRecordActions: (row, record) => renderRecordActions(row, record) });
     const scheduleMessage = (message, cls) => {
       for (const panel of [calendarPanel, panels.get("Block details").panel]) panel.createDiv({ text: message, cls });
@@ -1806,7 +1886,7 @@ try {
       update();
       return update;
     };
-    renderTimeline({ panel: calendarPanel, text, nextDay, openPicker: minute => openSelector(null, Number.isInteger(minute) ? minute : null), save, recordActual, saveActualRanges, plannedFor, addBlockActions });
+    renderTimeline({ panel: calendarPanel, toolbar: calendarTools, text, nextDay, openPicker: minute => openSelector(null, Number.isInteger(minute) ? minute : null), save, recordActual, saveActualRanges, plannedFor, addBlockActions });
     const actualItems = SB.actualIntervals(text, nextDay);
     const attachedRoutineKeys = new Set();
     if (state.mainChain.length || state.contexts.length) {

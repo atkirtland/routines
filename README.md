@@ -50,7 +50,7 @@ Add planned intervals to the Daily Note. All schedule clocks use UTC. The date p
 - 0910-0935 Pomodoro ^p-pom
 ```
 
-Use **Time → Calendar** for the timeline and **Block details** for the active cards and block picker. The timeline shows Plan and Actual side by side and continues past UTC midnight. Scroll toward the bottom to automatically extend the timeline by another day. Today opens at the now line. Select a block to inspect its times and actions. Use **Open daily note** beside the date picker to open the selected Daily Note in another Obsidian tab.
+Use **Time → Calendar** for the timeline and **Block details** for the active cards and block picker. The timeline shows Plan and Actual side by side and continues past UTC midnight. Scroll toward the bottom to automatically extend the timeline by another day. Today opens at the now line. Select a block to inspect its times and actions. Use **Open daily note** in the **⋯** menu to open the selected Daily Note in another Obsidian tab. Refresh and Undo are available as icons beside the main navigation.
 
 - Overlapping plans appear side by side. Drag along the narrow right edge of Plan, or through empty Plan space with a mouse, to create a block, including during an existing plan. Click or tap a block first to select it. Select the start or end time button to enter an exact UTC time. Drag the selected block to move it or drag its top or bottom edge to resize it. Other blocks keep their times.
 - Creating, moving, or resizing in either column snaps to the nearest unselected block’s start or end in Plan or Actual, or to the Now line on today’s calendar, within two minutes. Otherwise it snaps to the nearest five-minute mark. The details row above the calendar shows the proposed start and end while you drag. Choose **Select region**, then click a highlighted block and drag it to move the selection together with its spacing intact. **Undo time change** restores the previous times for the entire edit and stays available until the next schedule change.
@@ -135,7 +135,7 @@ Keep each mode's `pattern`, `label`, `color`, optional `alwaysShow`, and automat
 
 ## Time
 
-Open **Time** and choose **Calendar** or **Log**. Both use the date range and tag filter above the view buttons. Set **From** and **To**, or choose **Today**, **Last 7 days**, or **This week** (Monday through today). Search tags using case-insensitive fragments separated by commas, for example `w,p`. The selected range and tag filter are retained when the view refreshes. The Daily Note date in the header selects a single day and determines which note the block picker and source button use.
+Open **Time** and choose **Calendar** or **Log**. Both use the date range and tag filter above the view buttons. Open the date range selector to set **From** and **To**, or choose **Today**, **Last 7 days**, or **This week** (Monday through today). Search tags using case-insensitive fragments separated by commas, for example `w,p`. The selected range and tag filter are retained when the view refreshes. The single-date picker in the date selector sets both ends of the range and determines which note the block picker and source button use. Block details uses the same selector for its focused date. The **⋯** menu displays the Daily Note path and clock information.
 
 Calendar shows the editable Plan and Actual timeline for a single date. Longer ranges show compact daily timelines of Actual blocks. Non-matching blocks are dimmed without changing their positions or the layout of overlapping activities. The compact timeline uses the same UTC clocks and mode colors, with separate rows for configured analysis groups and Other. Hover over or select a line to see its details, then use **Edit block** to select it in Log.
 
@@ -147,7 +147,7 @@ The mode summary is available in both views. It counts matching records and sums
 analysisIncludeOpenBlocks: true,
 ```
 
-Open blocks appear as dashed lines in the compact timeline and their provisional elapsed duration updates on refresh. Historical open blocks are excluded. Sleep blocks with an inferred next-day endpoint are included as completed intervals. Browsing date ranges reads notes on demand, including notes without block IDs.
+Open blocks appear as dashed lines in the compact timeline and their provisional elapsed duration updates on refresh. An open block on the previous day’s note remains live after local midnight until activity begins on the next note. Older unresolved blocks are excluded. Sleep blocks with an inferred next-day endpoint are included as completed intervals. Browsing date ranges reads notes on demand, including notes without block IDs.
 
 ## Project codes
 

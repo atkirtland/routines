@@ -188,18 +188,22 @@ async function setup(running = false, note = initial, extraFiles = [], sessions 
   const analysis = await setup(false, analysisNote, [['config/time/modes.json', modeConfig], [historyPath, history]]);
   const analysisPanel = () => find(analysis.root, e => e['aria-label'] === 'Time');
   const analysisBars = () => findAll(analysisPanel(), e => e.cls === 'sb-analysis-bar');
-  const analysisInput = name => find(analysisPanel(), e => e['aria-label'] === name);
+  const analysisInput = name => find(analysis.root, e => e['aria-label'] === name);
   assert.equal(find(analysis.root, e => e['data-id'] === 'p-color').style['--sb-mode-color'], '#abcdef');
   assert.equal(find(analysis.root, e => e['data-id'] === 'a-recorded').style['--sb-mode-color'], '#123456');
   assert.equal(find(analysis.root, e => e['data-id'] === 'a-unknown').style['--sb-mode-color'], '#999999');
   assert(!analysis.reads.includes(historyPath), 'Historical records load only when requested');
-  const filtersRow = analysisInput('Filter activity tags').parent.parent;
-  const viewRow = byLabel(analysis.root, 'Calendar').parent;
-  assert(filtersRow.parent.children.indexOf(filtersRow) < filtersRow.parent.children.indexOf(viewRow), 'Shared filters appear above the Calendar / Log toggle');
+  const filtersRow = analysisInput('Filter activity tags').parent;
+  const viewRow = byLabel(analysis.root, 'Calendar').parent.parent;
+  assert(filtersRow.parent.children.indexOf(filtersRow) < filtersRow.parent.children.indexOf(analysisPanel()), 'Shared filters appear above the Calendar / Log toggle');
   const calendarView = find(analysisPanel(), e => e['aria-label'] === 'Calendar' && e.role === 'tabpanel');
   const logView = find(analysisPanel(), e => e['aria-label'] === 'Log' && e.role === 'tabpanel');
   assert.equal(calendarView.hidden, false);
   assert.equal(logView.hidden, true);
+  const calendarToolbar = find(viewRow, e => e.cls === 'sb-calendar-tools');
+  assert.equal(calendarToolbar.hidden, false);
+  assert(byLabel(calendarToolbar, 'Select region'));
+  assert(byLabel(calendarToolbar, 'Go to now'));
   const oneDayFilter = analysisInput('Filter activity tags');
   oneDayFilter.value = 'p';
   oneDayFilter.oninput();
@@ -211,14 +215,29 @@ async function setup(running = false, note = initial, extraFiles = [], sessions 
   await byLabel(analysis.root, 'Log').onclick();
   assert.equal(calendarView.hidden, true);
   assert.equal(logView.hidden, false);
+  assert.equal(calendarToolbar.hidden, true);
   const dailyRows = findAll(logView, e => e.cls === 'sb-log-row');
   assert.deepEqual(dailyRows.map(row => row.children[1].text), ['11:00', '10:00', '08:00'], 'The log starts with the most recent activity');
   await byLabel(logView, 'Select activity 2026-09-29 10:00').onclick();
   for (const label of ['1000', 'Edit tags and comment', 'Choose tasks', 'Switch', 'End', 'Delete'])
     assert(byLabel(logView, label), 'Active log row exposes ' + label);
+  byLabel(find(logView, e => e.cls === 'sb-log-actions'), 'Close').onclick();
+  assert(find(logView, e => e.cls === 'sb-log-actions').hidden);
+  assert(findAll(logView, e => e.cls === 'sb-log-row').every(row => row['aria-selected'] === 'false'));
   await byLabel(analysis.root, 'Calendar').onclick();
+  const calendarBlock = find(calendarView, e => e['data-id'] === 'a-recorded');
+  calendarBlock.onclick();
+  const calendarActions = find(calendarView, e => e.cls === 'sb-detail-actions');
+  byLabel(calendarActions, 'Close').onclick();
+  assert.equal(calendarBlock['aria-pressed'], 'false');
+  assert.equal(calendarActions.children.length, 0);
 
+  const moreSettings = byLabel(analysis.root, 'Daily note settings');
+  assert.equal(moreSettings['aria-expanded'], 'false');
+  moreSettings.onclick();
+  assert.equal(moreSettings['aria-expanded'], 'true');
   await byLabel(analysis.root, 'Open daily note').onclick();
+  moreSettings.onclick();
   assert.deepEqual(analysis.opened[0], { kind: 'tab', path: notePath, options: undefined });
   await byLabel(analysis.root, 'Time').onclick();
   assert.equal(analysisBars().length, 3, 'Open blocks appear on the timeline by default');
@@ -232,9 +251,14 @@ async function setup(running = false, note = initial, extraFiles = [], sessions 
   assert(find(recordsTable(), e => e.text === 'Open'), 'The log includes active activities');
   assert.match(analysisBars().find(bar => bar.title.includes('Recorded')).parent['aria-label'], /Intentional/);
   assert.match(analysisBars().find(bar => bar.title.includes('Unknown')).parent['aria-label'], /Other/);
+  const rangeButton = byLabel(analysis.root, 'Date range');
+  assert.equal(rangeButton.textContent, 'Today ▾');
+  rangeButton.onclick();
+  assert.equal(rangeButton['aria-expanded'], 'true');
   const startInput = analysisInput('Analysis start date');
   startInput.value = '2026-09-28';
   await startInput.onchange();
+  assert.equal(rangeButton.textContent, 'This week ▾');
   assert.equal(analysisBars().length, 5);
   assert.equal(analysis.files.get(historyPath), history, 'Browsing does not assign IDs or change historical notes');
   const lateBar = analysisBars().find(bar => bar.title.includes('Overnight'));
@@ -253,6 +277,9 @@ async function setup(running = false, note = initial, extraFiles = [], sessions 
   assert.equal(lateBar['aria-pressed'], 'false');
   assert.equal(concurrentLine['aria-pressed'], 'true');
   assert.equal(concurrentLine.style['--sb-mode-color'], '#abcdef');
+  byLabel(lineDetails.parent, 'Close').onclick();
+  assert.equal(concurrentLine['aria-pressed'], 'false');
+  assert(!byLabel(lineDetails.parent, 'Edit block'));
   await byLabel(analysis.root, 'Log').onclick();
   await byLabel(recordsTable(), 'Select activity 2026-09-28 23:30').onclick();
   assert(byLabel(analysisPanel(), 'Edit tags and comment'));
@@ -288,9 +315,15 @@ async function setup(running = false, note = initial, extraFiles = [], sessions 
   assert(provisional.title.includes('2h 0m (open)'));
   assert(find(find(withOpen.root, e => e.cls === 'sb-analysis-table'), e => e.text === 'Open'), 'The option includes open activities in the records report');
   const dateControl = () => find(analysis.root, e => e['aria-label'] === 'Daily note date');
+  await byLabel(analysis.root, 'Block details').onclick();
+  assert(analysisInput('Filter activity tags').hidden);
+  await byLabel(analysis.root, 'Time').onclick();
+  assert.equal(analysisInput('Filter activity tags').hidden, false);
   dateControl().value = '2026-09-30';
   await dateControl().onchange();
   assert(byLabel(analysis.root, 'Open daily note').disabled);
+  assert.equal(analysisInput('Analysis start date').value, '2026-09-30');
+  assert.equal(analysisInput('Analysis end date').value, '2026-09-30');
   await byLabel(analysis.root, 'Last 7 days').onclick();
   assert.equal(analysisBars().length, 5, 'Historical activity remains available with a missing focused note');
 
@@ -349,8 +382,9 @@ async function setup(running = false, note = initial, extraFiles = [], sessions 
   midday.localDate = '2026-09-30';
   time = '2026-09-30T04:00:00Z';
   refreshed.tick();
-  assert(!find(reusedView, e => e.cls === 'sb-now'), 'The Now line leaves yesterday’s calendar at local midnight');
-  assert.equal(refreshed.timers.size, 0);
+  assert.equal(find(reusedView, e => e.cls === 'sb-now').style.top, '3360px', 'The Now line follows an open activity across local midnight');
+  assert.equal(refreshed.timers.size, 1);
+  assert.match(find(reusedView, e => e['data-id'] === 'a-break-1').title, /10:00–active \(18h\)/);
   assert.strictEqual(timeScroll(), reusedView);
   assert.equal(description.value, 'Unfinished draft');
 
@@ -491,6 +525,21 @@ async function setup(running = false, note = initial, extraFiles = [], sessions 
 
   time = '2026-09-30T01:00:00Z';
   midday.localDate = '2026-09-29';
+  const crossingMidnight = await setup(false, '## Actual\n- 2330- w Overnight ^a-overnight\n', [], null, midday);
+  assert.equal(find(crossingMidnight.root, e => e['data-id'] === 'a-overnight').style.height, '180px');
+  const midnightLog = () => find(crossingMidnight.root, e => e.cls === 'sb-log-row');
+  await byLabel(crossingMidnight.root, 'Log').onclick();
+  assert.deepEqual(midnightLog().children.slice(1, 4).map(cell => cell.text), ['23:30', '25:00 (open)', '1h 30m']);
+  time = '2026-09-30T04:10:00Z';
+  midday.localDate = '2026-09-30';
+  await byLabel(crossingMidnight.root, 'Refresh').onclick();
+  assert.deepEqual(midnightLog().children.slice(1, 4).map(cell => cell.text), ['23:30', '28:10 (open)', '4h 40m']);
+  crossingMidnight.files.set('2026-09-30.md', '## Actual\n- 0400- w New day ^a-new-day\n');
+  await byLabel(crossingMidnight.root, 'Refresh').onclick();
+  assert(!midnightLog(), 'Unresolved historical blocks are excluded after the next day starts recording activities');
+
+  time = '2026-09-30T01:00:00Z';
+  midday.localDate = '2026-09-29';
   const runningOvernight = await setup(false, '## Plan\n- 2500-2800 Late ^p-late\n', [], null, midday);
   rightClick(find(runningOvernight.root, e => e['data-id'] === 'p-late'));
   await byLabel(runningOvernight.body.children.at(-1), 'Start').onclick();
@@ -498,6 +547,14 @@ async function setup(running = false, note = initial, extraFiles = [], sessions 
   time = '2026-09-30T04:10:00Z';
   midday.localDate = '2026-09-30';
   runningOvernight.tick();
+  assert.match(find(runningOvernight.root, e => e['data-id'] === 'a-late-1').title, /25:00–active \(3h10m\)/);
+  await byLabel(runningOvernight.root, 'Refresh').onclick();
+  const overnightBlock = find(runningOvernight.root, e => e['data-id'] === 'a-late-1');
+  assert.equal(overnightBlock.style.height, '380px');
+  await byLabel(runningOvernight.root, 'Log').onclick();
+  const overnightRow = find(runningOvernight.root, e => e.cls === 'sb-log-row');
+  assert.deepEqual(overnightRow.children.slice(1, 4).map(cell => cell.text), ['25:00', '28:10 (open)', '3h 10m']);
+  await byLabel(runningOvernight.root, 'Calendar').onclick();
   rightClick(find(runningOvernight.root, e => e['data-id'] === 'a-late-1'));
   await byLabel(runningOvernight.body.children.at(-1), 'End').onclick();
   assert.match(runningOvernight.files.get(notePath), /2500-2810 Late/);
