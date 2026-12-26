@@ -116,6 +116,7 @@ assert.deepEqual(S.summarizeModes(modeRules, data).map(r => [r.mode.name, r.coun
 assert.equal(S.filterAnalysisRecords(data, " W, X ").length, 1);
 assert.equal(S.filterAnalysisRecords(data, "[").length, 0);
 assert.equal(S.analysisRecords(history, "2026-12-15", 27 * 60).at(-1).duration, 60);
+assert.equal(S.analysisRecords(history, "2026-12-15", 26 * 60).at(-1).duration, 0);
 assert.deepEqual(S.analysisRows(data, ["2026-12-15", "2026-12-16"]).map(r => [r.date, r.lanes, r.blocks.map(b => b.lane)]), [["2026-12-15", 2, [0, 1]], ["2026-12-16", 1, []]]);
 const groupedModes = S.compileModes({
   groups: {

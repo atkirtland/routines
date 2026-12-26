@@ -119,7 +119,7 @@ try {
     .sb-note[aria-pressed=true],.sb-note[aria-pressed=true] .sb-edge{touch-action:none}
     .sb-note:not([aria-pressed=true]) .sb-edge{pointer-events:none}
     .sb-panel:not([hidden]){display:grid;gap:.7em}
-    .sb-row [role=tab][aria-selected=true],.sb-row[data-selected=true]{outline:2px solid var(--interactive-accent)}
+    .sb-row [role=tab][aria-selected=true]{outline:2px solid var(--interactive-accent)}
     .sb-edge{position:absolute;left:0;width:100%;height:min(5px,25%);cursor:ns-resize}.sb-edge-start{top:0}.sb-edge-end{bottom:0}
     .sb-range-preview{position:absolute;inset-inline:0;background:var(--text-selection);pointer-events:none}
     .sb-detail-time{position:relative;min-height:1.25em}
@@ -143,8 +143,13 @@ try {
     .sb-analysis-tick:first-child{transform:none}
     .sb-analysis-tick:last-child{transform:translateX(-100%)}
     .sb-analysis-track{border:1px solid var(--background-modifier-border);border-radius:3px;background:repeating-linear-gradient(to right,var(--background-modifier-border) 0 1px,transparent 1px var(--sb-analysis-grid))}
-    .sb-analysis-bar{position:absolute;box-sizing:border-box;display:block;min-width:2px;height:20px;padding:0 4px;border-radius:3px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;background:color-mix(in srgb,var(--sb-mode-color) 25%,var(--background-secondary));border:1px solid var(--sb-mode-color);color:var(--text-normal);text-align:left;font-size:.75em}
-    .sb-analysis-bar[data-provisional=true]{border-style:dashed}
+    .sb-analysis-track .sb-analysis-bar{position:absolute;box-sizing:border-box;display:block;min-width:2px;min-height:0;height:18px;padding:0;border:0;border-radius:0;background:transparent;box-shadow:none;cursor:pointer}
+    .sb-analysis-track .sb-analysis-bar:hover{background:transparent}
+    .sb-analysis-bar::before{content:"";position:absolute;inset-inline:0;top:50%;transform:translateY(-50%);border-top:4px solid var(--sb-mode-color)}
+    .sb-analysis-bar[data-provisional=true]::before{border-top-style:dashed}
+    .sb-analysis-bar:hover::before,.sb-analysis-bar[aria-pressed=true]::before{border-top-width:6px}
+    .sb-analysis-bar:focus-visible{outline:2px solid var(--interactive-accent)}
+    .sb-analysis-detail{position:sticky;top:0;z-index:3;background:var(--background-primary);padding:.35em 0;overflow-wrap:anywhere}
     .sb-analysis-table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
     .sb-analysis-table th,.sb-analysis-table td{text-align:left;padding:.35em .5em;border-bottom:1px solid var(--background-modifier-border)}
     .sb-analysis-table th:not(:last-child),.sb-analysis-table td:not(:last-child){white-space:nowrap}
@@ -208,10 +213,11 @@ try {
     const withinNote = minute >= 0 && minute <= SB.MAX_CLOCK_MINUTE;
     return SB.clockMinute(withinNote ? minute : minuteOnDate(moment().format("YYYY-MM-DD")));
   };
-  const utcPicker = async initial => {
-    const input = await textPicker("UTC time (e.g. 09:30 or 25:30 for the next day)", clockLabel(initial));
+  const utcPicker = async (initial, allowEmpty = false) => {
+    const input = await textPicker("UTC time (e.g. 09:30 or 25:30 for the next day)" + (allowEmpty ? " · blank for an open end" : ""), initial ? clockLabel(initial) : "");
     const value = input?.replace(":", "");
     if (value == null) return null;
+    if (allowEmpty && value === "") return "";
     if (!/^\d{2,3}[0-5]\d$/.test(value)) { new Notice("Use a valid UTC HH:MM time"); return null; }
     return value;
   };
@@ -223,50 +229,15 @@ try {
     if (evidences?.some(evidence => evidence.isTask)) row.createEl("span", { text: "TASK", cls: "sb-task-badge" });
     return row.createEl("strong", { text: displayBody(body, evidences) || "Main boundary" });
   };
-  // Right-click (or long-press on touch) a running block's name to edit its
-  // project tags and comment on its Actual line.
-  const blockEditor = entry => new Promise(resolve => {
-    const parts = SB.blockBodyParts(entry.body);
-    let settled = false; const modal = document.createElement("dialog"); modal.createEl("h3", { text: "Edit block" });
-    const field = (labelText, value, placeholder) => {
-      const label = modal.createEl("label", { text: labelText }); label.style.display = "block";
-      const input = label.createEl("input", { type: "text", value, placeholder }); input.style.width = "100%"; input.style.display = "block";
-      return input;
-    };
-    const tags = field("Tags", parts.tags, "No spaces, e.g. w or p/運");
-    const comment = field("Comment", parts.comment, "Block comment…");
-    const row = modal.createDiv({ cls: "sb-row" });
-    const finish = value => { if (settled) return; settled = true; resolve(value); modal.close(); modal.remove(); };
-    const save = () => finish({ tags: tags.value, comment: comment.value });
-    row.appendChild(button("Cancel", () => finish(null))); row.appendChild(button("Save", save));
-    for (const input of [tags, comment]) input.addEventListener("keydown", event => { if (event.key === "Enter") { event.preventDefault(); save(); } });
-    modal.addEventListener("cancel", event => { event.preventDefault(); finish(null); });
-    document.body.appendChild(modal); modal.showModal(); comment.focus(); comment.select();
-  });
   let blockEditorOpen = false;
-  const editBlock = async entry => {
-    // Touch long-press can also fire contextmenu; open only one editor.
-    if (blockEditorOpen) return;
-    blockEditorOpen = true;
-    let changes; try { changes = await blockEditor(entry); } finally { blockEditorOpen = false; }
-    if (!changes) return;
-    try {
-      const current = await app.vault.read(file);
-      const fresh = SB.actualState(current).section.entries.find(item => item.id === entry.id && item.line === entry.line)
-        || SB.actualState(current).section.entries.find(item => entry.id && item.id === entry.id);
-      if (!fresh) throw new Error("This block no longer exists.");
-      const after = SB.editActualBody(current, fresh.line, changes, categoryOf, await readNextDay(selectedDate));
-      if (after !== current) await write(current, after);
-    } catch (x) { new Notice(x.message); }
-  };
-  const onBlockMenu = (element, entry) => {
+  const onBlockMenu = (element, open) => {
     element.title = "Right-click or long-press to edit tags and comment";
-    element.addEventListener("contextmenu", event => { event.preventDefault(); event.stopPropagation(); editBlock(entry); });
-    let timer = null;
+    element.addEventListener("contextmenu", event => { event.preventDefault(); event.stopPropagation(); open(); });
+    let timer;
     const clear = () => { clearTimeout(timer); timer = null; };
     element.addEventListener("pointerdown", event => {
       if (event.pointerType !== "touch") return;
-      clear(); timer = setTimeout(() => { timer = null; editBlock(entry); }, 550);
+      clear(); timer = setTimeout(() => { timer = null; open(); }, 550);
     });
     for (const type of ["pointerup", "pointercancel", "pointerleave"]) element.addEventListener(type, clear);
   };
@@ -489,9 +460,9 @@ try {
     embeddedCoordinator.disposers.push(() => view.dispose());
   };
   // Both editors resolve their own target again when the user saves.
-  const addTaskPicker = async (card, entry, planned, routineKey, running, forPlan = false) => {
+  const addTaskPicker = async (card, entry, planned, routineKey, running, forPlan = false, showButton = true) => {
     let current = forPlan ? [] : (await taskEvidences(entry.body)).filter(item => item.isTask);
-    const row = card.createDiv({ cls: "sb-row" });
+    const row = showButton ? card.createDiv({ cls: "sb-row" }) : null;
     const panel = card.createDiv({ cls: "sb-task-picker" });
     panel.hidden = forPlan || (taskPickerKey !== entry.id && (current.length > 0 || closedTaskPickers.has(entry.id)));
     let loaded = false;
@@ -716,7 +687,7 @@ try {
         panel.hidden = true;
       }));
     };
-    row.appendChild(button("Choose tasks", open));
+    row?.appendChild(button("Choose tasks", open));
     if (!panel.hidden) await open(false);
     return open;
   };
@@ -732,7 +703,7 @@ try {
   });
 
   let timelinePosition = null, requestedTimelineEnd = 0, restoreNowAfterAttach, disposeTimeline;
-  function renderTimeline({ panel, text, nextDay, openPicker, start, isActive, continueActual, canContinue, save, recordActual, saveActualRanges, activeActions, chooseActualTasks, plannedFor, deleteBlock, deleteBlocked }) {
+  function renderTimeline({ panel, text, nextDay, openPicker, save, recordActual, saveActualRanges, plannedFor, addBlockActions }) {
     const plans = SB.planIntervals(text, nextDay), actuals = SB.actualIntervals(text, nextDay);
     let today = selectedDate === moment().format("YYYY-MM-DD");
     const minuteNow = () => minuteOnDate(selectedDate);
@@ -741,7 +712,6 @@ try {
     const endMinute = item => item.end == null ? null : SB.overnightEnd(item.start, item.end);
     const host = panel.createDiv({ cls: "sb-timeline" });
     const bar = host.createDiv({ cls: "sb-row" });
-    bar.appendChild(button("Select time block", openPicker));
     let clickedId = null, choosingSince = false, sinceMinute = null;
     let region = false, selected = new Set(), selectedLane;
     const regionButton = button("Select region", () => {
@@ -836,11 +806,6 @@ try {
     const actualStrip = actualLane.createDiv({ cls: "sb-create-strip" });
     actualStrip.title = "Drag to log a completed block";
     let viewEnd = 0, nextTick = 0;
-    const extendTime = button("Show more time", () => {
-      extendTimeline(viewEnd + day);
-      requestedTimelineEnd = viewEnd;
-    });
-    bar.appendChild(extendTime);
     function extendTimeline(end) {
       viewEnd = Math.min(SB.MAX_CLOCK_MINUTE, Math.max(viewEnd, end));
       grid.style.height = viewEnd * scale + "px";
@@ -849,7 +814,6 @@ try {
         tick.style.top = nextTick * scale + "px";
         nextTick += 60;
       }
-      extendTime.disabled = viewEnd === SB.MAX_CLOCK_MINUTE;
     }
     const latest = [...plans, ...actuals].reduce((end, item) => Math.max(end, endMinute(item) ?? item.start), today ? minuteNow() : 0);
     extendTimeline(Math.max(requestedTimelineEnd, day + 360, Math.ceil((latest + 60) / 60) * 60));
@@ -1002,73 +966,17 @@ try {
         modal.close(); modal.remove();
       };
       closeMenu = close;
-      updateMenuActions = addBlockActions(actions, modal, item, actual, close);
+      updateMenuActions = addTimelineActions(actions, modal, item, actual, close);
       actions.appendChild(button("Cancel", close));
       modal.addEventListener("cancel", event => { event.preventDefault(); close(); });
       document.body.appendChild(modal);
       modal.showModal();
     }
-    async function editBlockTime(item, actual) {
-      if (actual && item.end == null) {
-        const value = await utcPicker(item.entry.start);
-        if (value != null) await saveActualRanges([{ id: item.entry.id, start: SB.timeMinutes(value), end: null }]);
-        return;
-      }
-      const openPlan = !actual && isSleep(item.entry);
-      const initial = clock(item.start) + "–" + (item.end == null || openPlan && item.inferredEnd ? "" : clock(item.end));
-      const value = await textPicker(openPlan ? "Edit UTC sleep range (HH:MM–HH:MM or HH:MM–)" : "Edit UTC start and end (HH:MM–HH:MM)", initial);
-      if (value == null || value === initial) return;
-      const match = value.match(/^(\d{2,3}):?([0-5]\d)\s*[-–]\s*(?:(\d{2,3}):?([0-5]\d))?$/);
-      if (match && !match[3] && openPlan) {
-        return save([{ id: item.entry.id, start: SB.timeMinutes(match[1] + match[2]), end: null }]);
-      }
-      if (!match?.[3]) return new Notice("Enter a UTC range such as 23:30–25:15");
-      const startTime = match[1] + match[2];
-      const start = SB.timeMinutes(startTime), end = SB.overnightEnd(start, SB.timeMinutes(match[3] + match[4]));
-      if (end < start || (!actual && end === start)) return new Notice("Choose an end later than the start");
-      if (actual) await saveActualRanges([{ id: item.entry.id, start, end }]);
-      else await save([{ id: item.entry.id, start, end }]);
-    }
-    function addBlockActions(row, panel, item, actual, dismiss) {
-      const add = (label, action, disabled) => row.appendChild(button(label, () => {
-        dismiss?.();
-        return action();
-      }, disabled));
-      const { entry } = item;
-      const canEditTime = () => clickedId === entry.id && selectedLane === (actual ? actualLane : planLane) && selected.has(entry.id);
-      add("Edit time", () => canEditTime() && editBlockTime(item, actual), !canEditTime());
-      const deleteButton = add("Delete", () => deleteBlock(entry, actual));
-      let updateActive;
-      const update = () => {
-        deleteButton.disabled = deleteBlocked(entry, actual);
-        deleteButton.title = deleteButton.disabled ? "Pause the routine timer before deleting this block." : "";
-        updateActive?.();
-      };
-      if (actual) {
-        add("Edit tags and comment", () => editBlock(entry));
-        if (item.end == null) {
-          add("Choose tasks", () => chooseActualTasks(entry));
-          updateActive = addActiveActions(row, panel, entry, { ...activeActions, dismiss });
-        } else {
-          add("Continue now", () => continueActual(entry), !canContinue(entry));
-        }
-        update();
-        return update;
-      }
-      add(linked.has(entry.id) ? "Continue now" : "Start now", () => start(entry), isActive(entry));
-      add("Move plan to now", async () => {
-        if (!canEditTime()) return;
-        if (isSleep(entry) && (item.inferredEnd || item.end == null))
-          return save([{ id: entry.id, start: minuteNow(), end: null }]);
-        const end = item.end ?? await setEnd(item);
-        if (end != null) {
-          const start = minuteNow();
-          if (end <= item.start) return new Notice("Choose an end later than the start");
-          await save([{ id: entry.id, start, end: start + end - item.start }]);
-        }
-      }, !today || !canEditTime());
-      addTaskPicker(panel.createDiv(), entry, null, null, false, true);
-      update();
+    function addTimelineActions(row, panel, item, actual, dismiss) {
+      if (actual) return addBlockActions(row, panel, item, true, { dismiss });
+      let tasks;
+      const update = addBlockActions(row, panel, item, false, { dismiss, chooseTasks: async () => (await tasks)() });
+      tasks = addTaskPicker(panel.createDiv(), item.entry, null, null, false, true, false);
       return update;
     }
     function inspect(item, actual) {
@@ -1076,7 +984,7 @@ try {
       inspectedTime.textContent = label(item, actual);
       const status = actual ? "" : timingStatus(item);
       if (status) detailActions.createSpan({ text: status });
-      updateDetailActions = addBlockActions(detailActions, detailActions, item, actual);
+      updateDetailActions = addTimelineActions(detailActions, detailActions, item, actual);
     }
     let gesture = null;
     const minuteAt = event => Math.max(0, Math.min(viewEnd, Math.round((event.clientY - grid.getBoundingClientRect().top) / scale)));
@@ -1312,8 +1220,14 @@ try {
       disposeTimeline = () => closeMenu?.();
       if (timelinePosition?.path === dailyPath) view.scrollTop = timelinePosition.top;
       else position(plans[0]?.start ?? actuals[0]?.start ?? 720);
-      view.onscroll = () => { timelinePosition = { path: dailyPath, top: view.scrollTop }; };
     }
+    view.onscroll = () => {
+      if (!today) timelinePosition = { path: dailyPath, top: view.scrollTop };
+      if (view.clientHeight && viewEnd < SB.MAX_CLOCK_MINUTE && view.scrollHeight - view.scrollTop - view.clientHeight <= 60 * scale) {
+        extendTimeline(viewEnd + day);
+        requestedTimelineEnd = viewEnd;
+      }
+    };
   }
 
   async function openSource(path, line) {
@@ -1361,6 +1275,7 @@ try {
       if (!loaded) return;
       content.empty();
       const filtered = SB.filterAnalysisRecords(records, tags.value);
+      const reportRecords = config.analysisIncludeOpenBlocks ? filtered : filtered.filter(record => !record.provisional);
       const displayGroups = modes.groups.filter(group => group.analysisRow);
       const tracks = displayGroups.map(group => ({ group, label: group.label, records: [] }));
       const other = { label: "Other", records: [] };
@@ -1374,7 +1289,8 @@ try {
       const last = filtered.reduce((end, record) => Math.max(end, record.end), SB.DAY_MINUTES);
       const extent = Math.ceil(last / 180) * 180;
       content.createEl("h3", { text: "Daily timeline" });
-      content.createDiv({ cls: "sb-muted", text: "UTC clocks on each Daily Note. Select a bar to open its source record." });
+      const details = content.createDiv({ cls: "sb-analysis-detail", text: "UTC clocks on each Daily Note. Select a line to see activity details.", attr: { role: "status" } });
+      let selectedBar;
       const scroll = content.createDiv({ cls: "sb-analysis-scroll" });
       const chart = scroll.createDiv({ cls: "sb-analysis-chart" });
       chart.style.minWidth = `${13 + 36 * extent / SB.DAY_MINUTES}em`;
@@ -1389,19 +1305,25 @@ try {
       function drawTrack(row, label) {
         chart.createDiv({ cls: "sb-analysis-lane-label", text: label });
         const track = chart.createDiv({ cls: "sb-analysis-track" });
-        track.style.height = `${row.lanes * 24 + 6}px`;
+        track.style.height = `${row.lanes * 20 + 4}px`;
         track.setAttribute("aria-label", `${row.date}: ${label}, ${row.blocks.length} recorded activities`);
         for (const record of row.blocks) {
           const description = `${record.date} · ${analysisClock(record.start)}–${analysisClock(record.end)} · ${analysisDuration(record.duration)}${record.provisional ? " (open)" : ""} · ${[record.tags, record.notes].filter(Boolean).join(" ")}`;
-          const bar = track.appendChild(button(record.tags || record.notes || "Activity", () => openSource(record.path, record.line)));
+          const bar = track.appendChild(button("", () => {
+            selectedBar?.setAttribute("aria-pressed", "false");
+            selectedBar = bar;
+            bar.setAttribute("aria-pressed", "true");
+            details.textContent = description;
+          }));
           bar.addClass("sb-analysis-bar");
           bar.title = description;
           bar.setAttribute("aria-label", description);
+          bar.setAttribute("aria-pressed", "false");
           bar.setAttribute("data-provisional", String(record.provisional));
           bar.style.setProperty("--sb-mode-color", SB.modeColor(modes, record.tags, record.category));
           bar.style.left = `${record.start / extent * 100}%`;
           bar.style.width = `${record.duration / extent * 100}%`;
-          bar.style.top = `${record.lane * 24 + 3}px`;
+          bar.style.top = `${record.lane * 20 + 2}px`;
         }
       }
       for (let index = 0; index < dates.length; index++) {
@@ -1410,10 +1332,10 @@ try {
         for (const track of tracks) drawTrack(track.rows[index], track.label);
       }
       if (!filtered.length) content.createDiv({ cls: "sb-muted", text: "No matching records in the selected date range." });
-      if (filtered.some(record => record.provisional)) content.createDiv({ cls: "sb-muted", text: "Open blocks have provisional durations through the last refresh." });
+      if (filtered.some(record => record.provisional)) content.createDiv({ cls: "sb-muted", text: "Dashed lines mark open blocks, with elapsed time through the last refresh." });
       content.createEl("h3", { text: "Records" });
       const body = analysisTable(content, ["Date", "Start", "End", "Duration", "Tags", "Notes"]);
-      for (const record of filtered) {
+      for (const record of reportRecords) {
         const row = body.createEl("tr");
         row.createEl("td").appendChild(button(record.date, () => openSource(record.path, record.line)));
         for (const value of [analysisClock(record.start), analysisClock(record.end) + (record.provisional ? " (open)" : ""), analysisDuration(record.duration), record.tags, record.notes])
@@ -1421,7 +1343,7 @@ try {
       }
       content.createEl("h3", { text: "Summary" });
       const summary = analysisTable(content, ["Mode", "Count", "Total time"]);
-      for (const total of SB.summarizeModes(modes, filtered)) {
+      for (const total of SB.summarizeModes(modes, reportRecords)) {
         const row = summary.createEl("tr"), label = row.createEl("td");
         const swatch = label.createSpan({ cls: "sb-analysis-swatch" });
         swatch.style.backgroundColor = total.mode.color;
@@ -1461,7 +1383,7 @@ try {
           const path = pathForDate(date), text = await readDay(date);
           if (text != null) {
             const nextDay = { text: await readDay(addAnalysisDays(date, 1)), isSleep };
-            const openEnd = config.analysisIncludeOpenBlocks && date === today ? minuteOnDate(date, now) : null;
+            const openEnd = date === today ? minuteOnDate(date, now) : null;
             for (const record of SB.analysisRecords(text, date, openEnd, nextDay)) data.push({ ...record, path });
           }
           if (date === last) break;
@@ -1636,16 +1558,58 @@ try {
         if (after !== current) await write(current, after, timeEdit);
       } catch (error) { new Notice(error.message); }
     });
-    const saveActualTime = (entry, edge, value, end) => mutate(current => {
-      const fresh = SB.actualState(current).section.entries.find(item => item.id === entry.id);
-      if (!fresh) throw new Error("This block no longer exists");
-      return SB.editActualTime(current, fresh.line, edge, value, end, categoryOf, nextDay);
-    }, true);
-    const editTime = async (entry, edge = "start") => {
-      const value = await utcPicker(edge === "end" ? entry.end : entry.start);
-      if (value) await saveActualTime(entry, edge, value);
-    };
     const save = (changes, addition) => mutate(current => SB.editPlan(current, changes, addition, isSleep), !addition);
+    const saveActualRanges = changes => mutate(current => SB.editActualRanges(current, changes, categoryOf, nextDay), true);
+    const editBlockTime = async (item, actual, edge) => {
+      let { start, end } = item;
+      if (end != null) end = SB.overnightEnd(start, end);
+      const openSleep = !actual && isSleep(item.entry);
+      const initial = edge === "start" ? start : end ?? start;
+      const value = await utcPicker(SB.clockMinute(initial), edge === "end" && openSleep);
+      if (value == null) return;
+      if (edge === "end") {
+        const finish = value ? SB.overnightEnd(start, SB.timeMinutes(value)) : null;
+        if (finish === end) return;
+        end = finish;
+      } else {
+        start = SB.timeMinutes(value);
+        if (start === item.start) return;
+        if (item.inferredEnd && actual) {
+          return mutate(current => {
+            const fresh = SB.actualIntervals(current, nextDay).find(interval => interval.entry.id === item.entry.id);
+            if (!fresh) throw new Error("This block no longer exists");
+            return SB.editActualTime(current, fresh.entry.line, "start", value, null, categoryOf, nextDay);
+          }, true);
+        }
+        if (item.inferredEnd && openSleep) end = null;
+        if (!actual && end == null && !openSleep) {
+          const finish = await utcPicker(value);
+          if (finish == null) return;
+          end = SB.overnightEnd(start, SB.timeMinutes(finish));
+        }
+      }
+      if (end != null && (end < start || !actual && end === start)) return new Notice("Choose an end later than the start");
+      const changes = [{ id: item.entry.id, start, end }];
+      return actual ? saveActualRanges(changes) : save(changes);
+    };
+    const editBlock = async (entry, actual) => {
+      const parts = SB.blockBodyParts(entry.body);
+      const initial = [parts.tags, parts.comment].filter(Boolean).join(" ");
+      if (blockEditorOpen) return;
+      blockEditorOpen = true;
+      let value;
+      try { value = await textPicker("Edit tags and comment", initial); }
+      finally { blockEditorOpen = false; }
+      if (value == null || value === initial) return;
+      const match = value.match(/^(\S+)(?:\s+(.*))?$/);
+      const changes = { tags: match?.[1] || "", comment: match?.[2] || "" };
+      return mutate(current => {
+        if (!actual) return SB.editPlan(current, [{ id: entry.id, body: changes }], null, isSleep);
+        const fresh = SB.actualState(current).section.entries.find(item => item.id === entry.id);
+        if (!fresh) throw new Error("This block no longer exists");
+        return SB.editActualBody(current, fresh.line, changes, categoryOf, nextDay);
+      });
+    };
     const recordActual = addition => mutate(current => SB.recordOccurrence(current, addition, categoryOf, nextDay));
     const deleteBlocked = (entry, actual) => active.some(e => (actual ? e.id === entry.id : plannedFor(e)?.id === entry.id) && running(e));
     const deleteBlock = (entry, actual) => {
@@ -1680,18 +1644,6 @@ try {
       });
     };
     const details = panels.get("Block details").panel;
-    let selectedRow;
-    const addTimeControls = (row, entry, startLabel, endLabel) => {
-      const select = () => {
-        selectedRow?.setAttribute("data-selected", "false");
-        selectedRow = row;
-        row.setAttribute("data-selected", "true");
-      };
-      row.onclick = select;
-      for (const [edge, label] of [["start", startLabel], ["end", endLabel]]) {
-        if (label) row.appendChild(button(label, () => selectedRow === row ? editTime(entry, edge) : select()));
-      }
-    };
     let selector;
     const openSelector = (source, since = null) => {
       showTab("Block details");
@@ -1702,28 +1654,72 @@ try {
     };
     const activeActions = { endOccurrence, switchFrom: openSelector, running };
     const actualTaskPickers = new Map();
-    renderTimeline({ panel: panels.get("Calendar").panel, text, nextDay, openPicker: minute => openSelector(null, Number.isInteger(minute) ? minute : null), start: e => activate(e), isActive, save, recordActual,
-      continueActual: e => activate(e, null, { actualId: e.id }), canContinue,
-      saveActualRanges: changes => mutate(current => SB.editActualRanges(current, changes, categoryOf, nextDay), true),
-      activeActions, chooseActualTasks: entry => actualTaskPickers.get(entry.id)?.(), plannedFor, deleteBlock, deleteBlocked });
+    const addBlockActions = (row, panel, item, actual, { dismiss, chooseTasks } = {}) => {
+      const { entry } = item;
+      const add = (label, action, disabled, close = true) => row.appendChild(button(label, () => {
+        if (close) dismiss?.();
+        return action();
+      }, disabled));
+      const startTime = add(SB.clockMinute(item.start), () => editBlockTime(item, actual, "start"));
+      startTime.setAttribute("aria-label", "Edit start time " + clockLabel(SB.clockMinute(item.start)));
+      if (item.end != null || !actual) {
+        const end = item.end == null ? null : SB.overnightEnd(item.start, item.end);
+        const endTime = add(end == null ? "Set end" : SB.clockMinute(end), () => editBlockTime(item, actual, "end"));
+        endTime.setAttribute("aria-label", end == null ? "Set end time" : "Edit end time " + clockLabel(SB.clockMinute(end)));
+      }
+      add("Edit tags and comment", () => editBlock(entry, actual));
+      let updateActive;
+      if (actual) {
+        if (item.end == null) {
+          add("Choose tasks", chooseTasks || (() => actualTaskPickers.get(entry.id)?.()));
+          updateActive = addActiveActions(row, panel, entry, { ...activeActions, dismiss });
+        } else add("Continue now", () => activate(entry, null, { actualId: entry.id }), !canContinue(entry));
+      } else {
+        add("Choose tasks", chooseTasks, false, false);
+        add(hasOccurred(entry) ? "Continue now" : "Start now", () => activate(entry), isActive(entry));
+        add("Move plan to now", async () => {
+          const start = SB.timeMinutes(currentClock());
+          if (isSleep(entry) && (item.inferredEnd || item.end == null)) return save([{ id: entry.id, start, end: null }]);
+          let end = item.end;
+          if (end == null) {
+            const value = await utcPicker(SB.clockMinute(item.start));
+            if (value == null) return;
+            end = SB.overnightEnd(item.start, SB.timeMinutes(value));
+          }
+          if (end <= item.start) return new Notice("Choose an end later than the start");
+          return save([{ id: entry.id, start, end: start + end - item.start }]);
+        }, selectedDate !== moment().format("YYYY-MM-DD"));
+      }
+      const deleteButton = add("Delete", () => deleteBlock(entry, actual));
+      const update = () => {
+        deleteButton.disabled = deleteBlocked(entry, actual);
+        deleteButton.title = deleteButton.disabled ? "Pause the routine timer before deleting this block." : "";
+        updateActive?.();
+      };
+      update();
+      return update;
+    };
+    renderTimeline({ panel: panels.get("Calendar").panel, text, nextDay, openPicker: minute => openSelector(null, Number.isInteger(minute) ? minute : null), save, recordActual, saveActualRanges, plannedFor, addBlockActions });
+    const actualItems = SB.actualIntervals(text, nextDay);
     const attachedRoutineKeys = new Set();
     if (state.mainChain.length || state.contexts.length) {
       details.createEl("h3", { text: "Active" });
       for (const e of [...state.mainChain, ...state.contexts]) {
         const card = details.createEl("div", { cls: "sb-card sb-active" });
         const evidences = await taskEvidences(e.body);
-        const row = card.createEl("div", { cls: "sb-row" }); onBlockMenu(addBodyLabel(row, e.body, evidences), e);
-        addTimeControls(row, e, e.role === "context" ? e.start + "-" : e.start, e.role === "context" && e.end);
+        const row = card.createEl("div", { cls: "sb-row" });
+        onBlockMenu(addBodyLabel(row, e.body, evidences), () => editBlock(e, true));
+        const actions = card.createDiv({ cls: "sb-row" });
         const planned = plannedFor(e);
         const routineKey = routineKeyFor(e);
         attachedRoutineKeys.add(routineKey);
         Object.keys(embeddedRuns.states).filter(key => key.startsWith(`${routineKey}::`)).forEach(key => attachedRoutineKeys.add(key));
         const routineRunning = runningForRoutineKey(routineKey);
         if (categoryLabel(e)) row.createSpan({ text: categoryLabel(e) });
-        updateRoutineControls.push(addActiveActions(row, card, e, activeActions));
+        updateRoutineControls.push(addBlockActions(actions, card, actualItems.find(item => item.entry.id === e.id), true));
         const progress = planned && SB.progressFor(planned, e, currentClock());
         if (progress) { const bar = card.createDiv({ cls: "sb-progress" }); const fill = bar.createEl("i"); fill.style.width = `${progress.percent}%`; if (progress.overrun) card.createDiv({ text: `Overrun ${progress.overrun}m`, cls: "sb-error" }); }
-        const openTasks = await addTaskPicker(card, e, planned, routineKey, routineRunning);
+        const openTasks = await addTaskPicker(card, e, planned, routineKey, routineRunning, false, false);
         actualTaskPickers.set(e.id, async () => {
           showTab("Block details");
           await openTasks();
@@ -1745,20 +1741,20 @@ try {
         }));
       }
     }
-    const endedContexts = SB.actualIntervals(text, nextDay)
+    const endedContexts = actualItems
       .filter(item => item.inferredEnd || (item.entry.role === "context" && item.entry.end))
-      .map(item => item.inferredEnd ? { ...item.entry, end: SB.clockMinute(item.end) } : item.entry)
       .slice(-5).reverse();
     if (endedContexts.length) {
       details.createEl("h3", { text: "Recently ended" });
-      for (const e of endedContexts) {
+      for (const item of endedContexts) {
+        const e = item.entry;
         const row = details.createEl("div", { cls: "sb-row sb-muted" }); row.createEl("span", { text: e.body });
         const planned = plannedFor(e);
         if (planned?.end) {
-          const late = SB.overnightEnd(SB.timeMinutes(e.start), SB.timeMinutes(e.end)) - SB.overnightEnd(SB.timeMinutes(planned.start), SB.timeMinutes(planned.end));
+          const late = SB.overnightEnd(item.start, item.end) - SB.overnightEnd(SB.timeMinutes(planned.start), SB.timeMinutes(planned.end));
           if (late > 0) row.createEl("span", { text: `Ended ${late}m late`, cls: "sb-error" });
         }
-        addTimeControls(row, e, e.start, e.end);
+        updateRoutineControls.push(addBlockActions(row, row, item, true));
       }
     }
     const source = active.find(e => e.id === switchSource);

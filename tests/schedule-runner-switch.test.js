@@ -196,13 +196,21 @@ async function setup(running = false, note = initial, extraFiles = [], sessions 
   await byLabel(analysis.root, 'Open daily note').onclick();
   assert.deepEqual(analysis.opened[0], { kind: 'tab', path: notePath, options: undefined });
   await byLabel(analysis.root, 'Time analysis').onclick();
-  assert.equal(analysisBars().length, 2, 'Open blocks are excluded by default');
+  assert.equal(analysisBars().length, 3, 'Open blocks appear on the timeline by default');
+  const activeLine = analysisBars().find(bar => bar['data-provisional'] === 'true');
+  assert.match(activeLine.title, /10:00–12:00 · 2h 0m \(open\)/);
+  assert.equal(activeLine.style['--sb-mode-color'], '#123456');
+  assert.equal(analysisBars().find(bar => bar.title.includes('Recorded')).style['--sb-mode-color'], '#123456');
+  assert.equal(analysisBars().find(bar => bar.title.includes('Unknown')).style['--sb-mode-color'], '#999999');
+  assert(analysisBars().every(bar => !bar.textContent), 'Activity lines have no cramped text');
+  const recordsTable = () => find(analysisPanel(), e => e.cls === 'sb-analysis-table');
+  assert(!find(recordsTable(), e => e.text === 'Open'), 'The records report still defaults to completed activities');
   assert.match(analysisBars().find(bar => bar.title.includes('Recorded')).parent['aria-label'], /Intentional/);
   assert.match(analysisBars().find(bar => bar.title.includes('Unknown')).parent['aria-label'], /Other/);
   const startInput = analysisInput('Analysis start date');
   startInput.value = '2026-09-28';
   await startInput.onchange();
-  assert.equal(analysisBars().length, 4);
+  assert.equal(analysisBars().length, 5);
   assert.equal(analysis.files.get(historyPath), history, 'Analysis never assigns IDs or changes historical notes');
   const lateBar = analysisBars().find(bar => bar.title.includes('Overnight'));
   assert(lateBar.title.includes('23:30–25:15'));
@@ -210,6 +218,17 @@ async function setup(running = false, note = initial, extraFiles = [], sessions 
   assert.notEqual(lateBar.style.top, analysisBars().find(bar => bar.title.includes('Concurrent')).style.top);
   assert.strictEqual(lateBar.parent, analysisBars().find(bar => bar.title.includes('Concurrent')).parent);
   await lateBar.onclick();
+  const lineDetails = find(analysisPanel(), e => e.cls === 'sb-analysis-detail');
+  assert.equal(lineDetails.textContent, lateBar.title);
+  assert.equal(lateBar['aria-pressed'], 'true');
+  assert.equal(analysis.opened.length, 1, 'Selecting a line keeps the analysis view open');
+  const concurrentLine = analysisBars().find(bar => bar.title.includes('Concurrent'));
+  concurrentLine.onclick();
+  assert.equal(lineDetails.textContent, concurrentLine.title);
+  assert.equal(lateBar['aria-pressed'], 'false');
+  assert.equal(concurrentLine['aria-pressed'], 'true');
+  assert.equal(concurrentLine.style['--sb-mode-color'], '#abcdef');
+  await byLabel(recordsTable(), '2026-09-28').onclick();
   assert.equal(analysis.opened.at(-1).kind, 'tab');
   assert.equal(analysis.opened.at(-1).path, historyPath);
   assert.equal(analysis.opened.at(-1).options.eState.line, 1);
@@ -227,6 +246,7 @@ async function setup(running = false, note = initial, extraFiles = [], sessions 
   await byLabel(withOpen.root, 'Time analysis').onclick();
   const provisional = find(withOpen.root, e => e['data-provisional'] === 'true');
   assert(provisional.title.includes('2h 0m (open)'));
+  assert(find(find(withOpen.root, e => e.cls === 'sb-analysis-table'), e => e.text === 'Open'), 'The option includes open activities in the records report');
   const dateControl = () => find(analysis.root, e => e['aria-label'] === 'Daily note date');
   dateControl().value = '2026-09-28';
   await dateControl().onchange();
@@ -399,7 +419,14 @@ async function setup(running = false, note = initial, extraFiles = [], sessions 
   const night = await setup(false, '## Plan\n- 2330-2355 Late ^p-late\n');
   const nightGrid = find(night.root, e => e.cls === 'sb-axis-row sb-day');
   const initialHeight = Number.parseInt(nightGrid.style.height);
-  byLabel(night.root, 'Show more time').onclick();
+  const nightView = find(night.root, e => e.cls === 'sb-time-scroll');
+  assert(!byLabel(night.root, 'Show more time'));
+  nightView.scrollHeight = initialHeight + 20;
+  nightView.scrollTop = 100;
+  nightView.onscroll();
+  assert.equal(Number.parseInt(nightGrid.style.height), initialHeight, 'Scrolling within the timeline does not extend it');
+  nightView.scrollTop = nightView.scrollHeight - nightView.clientHeight - 60;
+  nightView.onscroll();
   assert.equal(Number.parseInt(nightGrid.style.height), initialHeight + 2880);
   const nightPlan = find(nightGrid, e => e['data-id'] === 'p-late');
   const nightPlanLane = nightPlan.parent.parent;
@@ -411,9 +438,9 @@ async function setup(running = false, note = initial, extraFiles = [], sessions 
   assert.equal(Number.parseInt(find(night.root, e => e.cls === 'sb-axis-row sb-day').style.height), initialHeight + 2880);
   find(night.root, e => e['data-id'] === 'p-late').onclick();
   rightClick(find(night.root, e => e['data-id'] === 'p-late'));
-  const nightEdit = byLabel(night.body.children.at(-1), 'Edit time').onclick();
+  const nightEdit = byLabel(night.body.children.at(-1), '2515').onclick();
   const nightEditDialog = night.body.children.at(-1);
-  find(nightEditDialog, e => e.tag === 'input').value = '23:30–01:30';
+  find(nightEditDialog, e => e.tag === 'input').value = '01:30';
   await byLabel(nightEditDialog, 'Save').onclick();
   await nightEdit;
   assert.match(night.files.get(notePath), /2330-2530 Late/);
@@ -461,16 +488,19 @@ async function setup(running = false, note = initial, extraFiles = [], sessions 
   assert.deepEqual(S.actualIntervals(deletion.files.get(notePath)).map(i => i.entry.id), ['a-reading']);
   await byLabel(deletion.root, 'Undo').onclick();
   assert.equal(deletion.files.get(notePath), deletionText);
+  await byLabel(timeline.root, 'Undo time change').onclick();
   rightClick(planBox('p-a'));
-  assert(byLabel(timeline.body.children.at(-1), 'Edit time').disabled);
-  byLabel(timeline.body.children.at(-1), 'Cancel').onclick();
-  planBox('p-a').onclick();
+  const startEdit = byLabel(timeline.body.children.at(-1), '0900').onclick();
+  let timeEditor = timeline.body.children.at(-1);
+  find(timeEditor, e => e.tag === 'input').value = '09:02';
+  await byLabel(timeEditor, 'Save').onclick();
+  await startEdit;
   rightClick(planBox('p-a'));
-  const edit = byLabel(timeline.body.children.at(-1), 'Edit time').onclick();
-  const rangeDialog = timeline.body.children.at(-1);
-  find(rangeDialog, e => e.tag === 'input').value = '09:02–09:25';
-  await byLabel(rangeDialog, 'Save').onclick();
-  await edit;
+  const endEdit = byLabel(timeline.body.children.at(-1), '0920').onclick();
+  timeEditor = timeline.body.children.at(-1);
+  find(timeEditor, e => e.tag === 'input').value = '09:25';
+  await byLabel(timeEditor, 'Save').onclick();
+  await endEdit;
   assert.deepEqual(spans(), [[542,565],[570,580]]);
   const lane = planLane();
   const strip = find(lane, e => e.cls === 'sb-create-strip');
@@ -604,6 +634,21 @@ async function setup(running = false, note = initial, extraFiles = [], sessions 
   assert.deepEqual(actualTimes(), [[540, 585], [565, 585], [595, null]]);
   await byLabel(actualEdit.root, 'Undo time change').onclick();
   assert.deepEqual(actualTimes(), [[535, 580], [560, 580], [595, null]]);
+  const firstDetails = find(actualEdit.root, e => e.cls === 'sb-row sb-muted' && find(e, x => x.tag === 'span' && x.text === 'First'));
+  rightClick(actualEditBox('a-first'));
+  const firstMenu = actualEdit.body.children.at(-1);
+  for (const label of ['0855', '0940', 'Edit tags and comment', 'Continue now', 'Delete']) {
+    assert.equal(byLabel(firstDetails, label).disabled, byLabel(firstMenu, label).disabled);
+  }
+  byLabel(firstMenu, 'Cancel').onclick();
+  const editCompletedEnd = byLabel(firstDetails, '0940').onclick();
+  let completedTimeDialog = actualEdit.body.children.at(-1);
+  find(completedTimeDialog, e => e.tag === 'input').value = '09:35';
+  await byLabel(completedTimeDialog, 'Save').onclick();
+  await editCompletedEnd;
+  assert.deepEqual(actualTimes(), [[535, 575], [560, 580], [595, null]]);
+  await byLabel(actualEdit.root, 'Undo time change').onclick();
+  assert.deepEqual(actualTimes(), [[535, 580], [560, 580], [595, null]]);
 
   const continuationText = '## Plan\n- 0900-0930 Focus ^p-focus\n## Actual\n- 0900-0915 Focus details ^a-focus-1\n- 0930-1000 Reading ^a-reading\n';
   const continued = await setup(false, continuationText);
@@ -626,7 +671,7 @@ async function setup(running = false, note = initial, extraFiles = [], sessions 
   await byLabel(actionFor('a-reading'), 'Continue now').onclick();
   assert.deepEqual(S.activeOccurrences(continued.files.get(notePath)).map(e => e.id), ['a-focus-2', 'a-reading-c2']);
   const activeMenu = actionFor('a-focus-2');
-  for (const label of ['End', 'Switch block', 'Edit time', 'Edit tags and comment', 'Choose tasks']) {
+  for (const label of ['1200', 'Edit tags and comment', 'Choose tasks', 'Switch block', 'End', 'Delete']) {
     assert.equal(byLabel(activeMenu, label).disabled, false, `${label} is available on the active Actual block`);
   }
   assert(!byLabel(activeMenu, 'Continue now'));
@@ -645,17 +690,15 @@ async function setup(running = false, note = initial, extraFiles = [], sessions 
   assert(!byLabel(root, 'Pause'));
   assert(byLabel(root, 'End'));
   assert(byLabel(root, 'Restart'));
-  assert(byLabel(root, 'Select time block'), 'The timeline links to the block picker');
+  assert(!byLabel(root, 'Select time block'), 'The redundant picker shortcut is removed');
   const blockSelector = () => find(root, x => x.cls === 'sb-block-selector');
   const calendarPanel = find(root, x => x.cls === 'sb-timeline').parent;
   assert.equal(calendarPanel.hidden, false);
   assert.equal(blockSelector().parent.hidden, true);
-  byLabel(root, 'Select time block').onclick();
+  byLabel(root, 'Block details').onclick();
   assert.equal(calendarPanel.hidden, true);
   assert.equal(blockSelector().parent.hidden, false);
   const activeTime = byLabel(blockSelector().parent, '1000');
-  activeTime.onclick();
-  assert.equal(body.children.length, 0, 'The first tap only selects the time row');
   const editingTime = activeTime.onclick();
   const timeDialog = body.children.at(-1);
   find(timeDialog, e => e.tag === 'input').value = '10:05';
@@ -695,6 +738,9 @@ async function setup(running = false, note = initial, extraFiles = [], sessions 
   assert.equal(byLabel(guardedMenu, 'Switch block').disabled, true);
   assert.equal(byLabel(guardedMenu, 'End').disabled, true);
   assert.equal(byLabel(guardedMenu, 'Delete').disabled, true);
+  const guardedCard = find(guarded.root, e => e.cls === 'sb-card sb-active');
+  assert.equal(byLabel(guardedCard, 'Delete').disabled, true);
+  assert.equal(byLabel(guardedCard, 'End').disabled, true);
   assert.equal(byLabel(guardedMenu, 'Choose tasks').disabled, false);
   byLabel(guardedMenu, 'Cancel').onclick();
   assert.equal(byLabel(guarded.root, 'Start new block').disabled, false);
@@ -719,21 +765,27 @@ async function setup(running = false, note = initial, extraFiles = [], sessions 
   assert.equal(withContext.mainLeaf.id, 'a-break-1');
   assert.equal(withContext.contexts[0].body, 'Coworking');
   assert.equal(unplanned.body.children.length, 0);
-  // Right-click a running block's name to edit its tags and comment.
-  const workLabel = find(unplanned.root, x => x.tag === 'strong' && x.text === 'Break');
-  workLabel.events.contextmenu({ preventDefault() {}, stopPropagation() {} });
+  // The same actions are visible on active cards and in the calendar menu.
+  const workCard = find(unplanned.root, e => e.cls === 'sb-card sb-active' && find(e, x => x.tag === 'strong' && x.text === 'Break'));
+  rightClick(find(unplanned.root, e => e['data-id'] === 'a-break-1'));
+  const workMenu = unplanned.body.children.at(-1);
+  const sharedActions = ['1000', 'Edit tags and comment', 'Choose tasks', 'Switch block', 'End', 'Delete'];
+  for (const label of sharedActions) assert.equal(byLabel(workCard, label).disabled, byLabel(workMenu, label).disabled);
+  byLabel(workMenu, 'Cancel').onclick();
+  const editingBody = byLabel(workCard, 'Edit tags and comment').onclick();
   const editor = unplanned.body.children.at(-1);
-  assert.equal(find(editor, x => x.placeholder === 'No spaces, e.g. w or p/運').value, 'Break');
-  assert.equal(find(editor, x => x.placeholder === 'Block comment…').value, '');
-  find(editor, x => x.placeholder === 'Block comment…').value = 'went for a walk';
+  const fields = findAll(editor, e => e.tag === 'input');
+  assert.equal(fields.length, 1);
+  assert.equal(fields[0].value, 'Break');
+  fields[0].value = 'Break went for a walk';
   await byLabel(editor, 'Save').onclick();
-  await new Promise(resolve => setTimeout(resolve, 0));
+  await editingBody;
   const renamed = S.actualState(unplanned.files.get(notePath));
   assert.equal(renamed.mainLeaf.id, 'a-break-1');
   assert.equal(renamed.mainLeaf.body, 'Break went for a walk');
   assert.equal(unplanned.body.children.length, 0);
   const idle = await setup(false, initial.split('## Actual')[0]);
-  assert(byLabel(idle.root, 'Select time block'), 'Idle runner retains its selector entry point');
+  assert(byLabel(idle.root, 'Add since…'), 'Idle runner retains its timeline entry point');
   assert(!byLabel(idle.root, 'Switch block'));
 
   const editablePlan = '## Plan\n- 0800 Old ^p-focus\n### Latest\n- 0900-0930 Focus ^p-focus\n';
@@ -743,7 +795,7 @@ async function setup(running = false, note = initial, extraFiles = [], sessions 
   const timelineHost = find(prepared.root, e => e.cls === 'sb-timeline');
   rightClick(plannedBox);
   const planMenu = prepared.body.children.at(-1);
-  for (const label of ['Edit time', 'Start now', 'Move plan to now', 'Choose tasks']) {
+  for (const label of ['0900', '0930', 'Edit tags and comment', 'Start now', 'Move plan to now', 'Choose tasks', 'Delete']) {
     assert.equal(byLabel(planMenu, label).disabled, byLabel(timelineHost, label).disabled);
   }
   await byLabel(planMenu, 'Choose tasks').onclick();
@@ -770,6 +822,20 @@ async function setup(running = false, note = initial, extraFiles = [], sessions 
   await prepared.rerun();
   assert.strictEqual(find(prepared.root, e => e.cls === 'sb-timeline'), retainedTimeline);
   assert.deepEqual(prepared.notices, []);
+  rightClick(find(prepared.root, e => e['data-id'] === 'p-focus'));
+  const editPlanBody = byLabel(prepared.body.children.at(-1), 'Edit tags and comment').onclick();
+  const planBodyDialog = prepared.body.children.at(-1);
+  assert.equal(findAll(planBodyDialog, e => e.tag === 'input').length, 1);
+  const planBodyField = find(planBodyDialog, e => e.tag === 'input');
+  assert.equal(planBodyField.value, 'Focus');
+  planBodyField.value = 'w Revised focus';
+  await byLabel(planBodyDialog, 'Save').onclick();
+  await editPlanBody;
+  const revisedPlan = S.planIntervals(prepared.files.get(notePath))[0].entry;
+  assert.match(revisedPlan.body, /^w Revised focus \[\[/);
+  assert.deepEqual(S.taskLinks(revisedPlan.body), S.taskLinks(S.planIntervals(savedPlan)[0].entry.body));
+  assert.equal(revisedPlan.id, 'p-focus');
+  assert(prepared.files.get(notePath).startsWith(editablePlan.split('###')[0]));
 
   const activeTasks = await setup(false,
     '- [ ] First ^first\n## Plan\n- 0900 Focus [[#^first]] ^p-focus\n## Actual\n- 0900- Focus [[#^first]] ^a-focus-1\n');

@@ -537,9 +537,7 @@
     const start = prefix[0].length;
     return line.slice(0, start) + body + line.slice(start + entry.body.length);
   }
-  function editActualBody(text, entryLine, changes, categoryOf = entry => entry.category, nextDay) {
-    const state = actualState(text), entry = state.section.entries.find(e => e.line === entryLine);
-    if (!entry || entry.role === "boundary") throw new Error("Actual entry no longer exists");
+  function editedBlockBody(entry, changes) {
     const clean = value => String(value ?? "").replace(/\s+/g, " ").trim();
     const parts = blockBodyParts(entry.body);
     const tags = "tags" in changes ? clean(changes.tags) : parts.tags;
@@ -548,8 +546,13 @@
     if (!tags && comment) throw new Error("Add tags before a comment");
     if (/\[\[|\]\]|\^/.test(tags + comment)) throw new Error("Tags and comments can't contain [[links]] or ^");
     if (!tags && !parts.links.length) throw new Error("Enter tags or keep a task.");
+    return blockBody({ tags, comment, links: parts.links });
+  }
+  function editActualBody(text, entryLine, changes, categoryOf = entry => entry.category, nextDay) {
+    const state = actualState(text), entry = state.section.entries.find(e => e.line === entryLine);
+    if (!entry || entry.role === "boundary") throw new Error("Actual entry no longer exists");
     const lines = state.section.lines.slice(), original = lines[entry.line];
-    const body = blockBody({ tags, comment, links: parts.links });
+    const body = editedBlockBody(entry, changes);
     lines[entry.line] = replaceEntryBody(original, entry, body);
     const result = lines.join(lineEnding(text));
     if (JSON.stringify(categoryOf(entry)) !== JSON.stringify(categoryOf({ ...entry, body }))) {
@@ -651,7 +654,7 @@
     return actualIntervals(text, nextDay).flatMap(({ entry, start, end }) => {
       const provisional = end == null;
       const finish = provisional ? openEnd : overnightEnd(start, end);
-      if (finish == null || finish < start || (provisional && finish === start)) return [];
+      if (finish == null || finish < start) return [];
       const tags = entryTags(entry);
       const notes = tags ? entry.body.trim().slice(tags.length).trim() : entry.body;
       return [{ date, start, end: finish, duration: finish - start, tags, notes, category: entry.category, provisional, line: entry.line }];
@@ -776,6 +779,7 @@
         writePlanRange(lines, item.entry, change.start, change.end);
         edited.add(change.id);
       }
+      if ("body" in change) lines[item.entry.line] = replaceEntryBody(lines[item.entry.line], item.entry, editedBlockBody(item.entry, change.body));
       if ("category" in change) {
         const marker = categoryMarker(change.category);
         lines[item.entry.line] = lines[item.entry.line].replace(/(?:\s+%%intent:[^%\s]+%%)?(\s+\^[^\s]+\s*)$/, (_, suffix) => marker + suffix);
