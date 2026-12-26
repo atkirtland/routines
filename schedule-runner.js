@@ -851,7 +851,7 @@
     }
     return lines.join(lineEnding(text));
   }
-  function beginOccurrence(text, target, sourceId = null, now = new Date(), categoryOf = entry => entry.category, nextDay) {
+  function beginOccurrence(text, target, sourceId = null, now = new Date(), categoryOf = entry => entry.category, nextDay, validateHistory = false) {
     let plan = null;
     let origin = null;
     if (target.planId) {
@@ -874,6 +874,10 @@
       const conflict = categoryConflict(category, categoryOf(running));
       if (conflict) throw new Error(`End the active ${conflict.group} category before starting this one`);
     }
+    const time = typeof now === "string" ? now : hhmm(now);
+    const source = active.find(e => e.id === sourceId);
+    if (validateHistory && source && timeMinutes(time) < timeMinutes(source.start))
+      throw new Error("Choose a start at or after the conflicting block’s start");
     const base = sourceId ? finishOccurrence(text, sourceId, now, nextDay) : text;
     let id;
     if (plan) {
@@ -887,8 +891,13 @@
     } else {
       id = randomBlockId("a", base);
     }
-    const time = typeof now === "string" ? now : hhmm(now);
-    return appendActual(base, "- " + time + "- " + body + categoryMarker(Object.values(categoryMap(category)).includes(entry.category) ? entry.category : null) + " ^" + id);
+    const result = appendActual(base, "- " + time + "- " + body + categoryMarker(Object.values(categoryMap(category)).includes(entry.category) ? entry.category : null) + " ^" + id);
+    if (validateHistory) {
+      const edited = new Set([id, sourceId]);
+      const validation = validateActualIntervals(result, categoryOf, edited, nextDay);
+      if (!validation.ok) throw new Error(validation.errors[0]);
+    }
+    return result;
   }
   function clockSpans(start, end) {
     if (end == null || end >= start || start >= DAY_MINUTES) return [[start, end]];

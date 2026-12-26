@@ -96,7 +96,7 @@ try {
   }
   let analysisRevision = 0;
   const analysisDependencies = new Map();
-  let switchSource = null, scrollToSelector = false;
+  let switchSource = null, startSince = null, scrollToSelector = false;
   let taskPickerKey = null;
   const closedTaskPickers = new Set();
   root.empty(); root.addClass("sb-root");
@@ -126,8 +126,14 @@ try {
     .sb-detail-actions{display:contents}
     .sb-drag-time{position:absolute;inset-block-start:0;inset-inline-start:0;white-space:nowrap;font-variant-numeric:tabular-nums}
     .sb-now{position:absolute;inset-inline:0;border-top:2px solid var(--color-red);pointer-events:none;z-index:3}
+    .sb-since-line{position:absolute;inset-inline:0;border-top:2px solid var(--interactive-accent);pointer-events:none;z-index:3}
+    .sb-since-line[hidden]{display:none}
+    .sb-day[data-since=true]{cursor:crosshair}
+    .sb-day[data-since=true] .sb-note{cursor:pointer}
+    .sb-day[data-since=true] .sb-now{pointer-events:auto;cursor:crosshair}
     .sb-now button{position:absolute;right:0;bottom:0;pointer-events:auto;font-size:.75em}
     .sb-timeline>.sb-row{margin-bottom:.4em}
+    .sb-timeline>.sb-row[hidden]{display:none}
     .sb-analysis-scroll{overflow-x:auto;padding-inline-end:1em}
     .sb-analysis-chart{display:grid;grid-template-columns:7em 6em minmax(0,1fr);gap:4px .5em;align-items:center}
     .sb-analysis-axis,.sb-analysis-track{position:relative}
@@ -736,9 +742,10 @@ try {
     const host = panel.createDiv({ cls: "sb-timeline" });
     const bar = host.createDiv({ cls: "sb-row" });
     bar.appendChild(button("Select time block", openPicker));
-    let clickedId = null;
+    let clickedId = null, choosingSince = false, sinceMinute = null;
     let region = false, selected = new Set(), selectedLane;
     const regionButton = button("Select region", () => {
+      cancelSince();
       region = !region; clickedId = null; selected.clear(); paintSelection();
       detailActions.empty(); inspectedTime.textContent = ""; updateDetailActions = null;
       for (const lane of [planLane, actualLane]) lane.setAttribute("data-region", String(region));
@@ -746,6 +753,19 @@ try {
       regionButton.textContent = region ? "Finish selecting" : "Select region";
     });
     bar.appendChild(regionButton);
+    const sinceRow = host.createDiv({ cls: "sb-row" });
+    sinceRow.hidden = true;
+    const sinceHint = sinceRow.createSpan({ text: "Select a start time on the timeline" });
+    const sinceTime = sinceRow.appendChild(button("", async () => {
+      const value = await utcPicker(SB.clockMinute(sinceMinute));
+      if (value != null && choosingSince) chooseSince(SB.timeMinutes(value));
+    }));
+    const sinceContinue = sinceRow.appendChild(button("Choose block →", () => {
+      const minute = sinceMinute;
+      cancelSince();
+      return openPicker(minute);
+    }));
+    sinceRow.appendChild(button("Cancel", () => cancelSince()));
     const detail = host.createDiv({ cls: "sb-row" });
     const detailTime = detail.createEl("strong", { cls: "sb-detail-time" });
     const inspectedTime = detailTime.createSpan();
@@ -770,6 +790,44 @@ try {
     const headings = view.createDiv({ cls: "sb-axis-row sb-time-head" });
     for (const label of ["UTC", "Plan", "Actual"]) headings.createEl("strong", { text: label });
     const grid = view.createDiv({ cls: "sb-axis-row sb-day" });
+    const sinceLine = grid.createDiv({ cls: "sb-since-line" });
+    sinceLine.hidden = true;
+    let sinceButton;
+    function cancelSince() {
+      choosingSince = false;
+      sinceMinute = null;
+      sinceRow.hidden = sinceLine.hidden = true;
+      grid.setAttribute("data-since", "false");
+      if (sinceButton) sinceButton.textContent = "Add since…";
+    }
+    function chooseSince(minute) {
+      if (!today || selectedDate !== moment().format("YYYY-MM-DD") || !Number.isInteger(minute) || minute < 0 || minute > Math.min(minuteNow(), SB.MAX_CLOCK_MINUTE)) {
+        new Notice("Choose a start time at or before now");
+        return;
+      }
+      sinceMinute = minute;
+      sinceHint.textContent = "Start time";
+      sinceTime.hidden = sinceContinue.hidden = false;
+      sinceTime.textContent = clock(minute);
+      sinceLine.hidden = false;
+      sinceLine.style.top = minute * scale + "px";
+      if (minute >= viewEnd) extendTimeline(minute + 60);
+    }
+    function beginSince() {
+      choosingSince = true;
+      sinceRow.hidden = false;
+      sinceHint.textContent = "Select a start time on the timeline";
+      sinceTime.hidden = sinceContinue.hidden = true;
+      grid.setAttribute("data-since", "true");
+      sinceButton.textContent = "Now";
+      if (region) {
+        region = false; regionButton.textContent = "Select region";
+        regionButton.setAttribute("aria-pressed", "false");
+        for (const lane of [planLane, actualLane]) lane.setAttribute("data-region", "false");
+      }
+      clickedId = null; selected.clear(); paintSelection();
+      detailActions.empty(); inspectedTime.textContent = ""; updateDetailActions = null;
+    }
     const axis = grid.createDiv(), planLane = grid.createDiv({ cls: "sb-lane" }), actualLane = grid.createDiv({ cls: "sb-lane" });
     const planNotes = planLane.createDiv({ cls: "sb-lane-notes" });
     const actualNotes = actualLane.createDiv({ cls: "sb-lane-notes" });
@@ -879,9 +937,18 @@ try {
         if (actual) setBlockLabel(box, label(item, true));
         box.setAttribute("data-id", item.entry.id);
         if (actual && item.end == null) activeBoxes.push({ box, item, start });
-        box.onclick = () => selectBlock(item, actual ? actualLane : planLane);
+        box.onclick = event => {
+          if (choosingSince) {
+            event?.stopPropagation();
+            const boundary = item.end != null ? end : actual ? Math.max(item.start, minuteNow()) : item.start;
+            chooseSince(boundary);
+            return;
+          }
+          selectBlock(item, actual ? actualLane : planLane);
+        };
         box.oncontextmenu = event => {
           event.preventDefault(); event.stopPropagation();
+          if (choosingSince) return;
           showBlockActions(item, actual);
         };
         if (!actual) markTiming(item, box);
@@ -1031,6 +1098,12 @@ try {
       if (firstMark > lastMark) return bounded;
       return Math.max(firstMark, Math.min(lastMark, Math.round(bounded / 5) * 5));
     }
+    grid.onclick = event => {
+      if (!choosingSince || event.target.closest("[data-id]")) return;
+      const minute = minuteAt(event);
+      if (minute > minuteNow()) { chooseSince(minute); return; }
+      chooseSince(snap(minute, withNow([...edgesOf(plans), ...edgesOf(actuals)]), 0, Math.min(minuteNow(), viewEnd)));
+    };
     function moveDelta(g, group, delta, edges) {
       if (!delta) return 0;
       const min = -Math.min(...group.map(p => p.start));
@@ -1101,7 +1174,7 @@ try {
       const actual = lane === actualLane;
       const resetPreview = () => { for (const p of items) previewBlock(p, p.start, endMinute(p), actual); };
       lane.onpointerdown = event => {
-        if (gesture || event.button !== 0) return;
+        if (choosingSince || gesture || event.button !== 0) return;
         const box = event.target.closest("[data-id]");
         const id = box?.getAttribute("data-id");
         const item = items.find(p => p.entry.id === id);
@@ -1163,8 +1236,15 @@ try {
     const position = (minute) => { view.scrollTop = minute * scale - view.clientHeight / 2; };
     if (today) {
       const line = grid.createDiv({ cls: "sb-now" });
-      const pick = button("Now · Choose block", openPicker);
-      line.appendChild(pick);
+      sinceButton = button("Add since…", event => {
+        event?.stopPropagation();
+        if (choosingSince) chooseSince(minuteNow());
+        else beginSince();
+      });
+      line.onclick = event => {
+        if (choosingSince) { event.stopPropagation(); chooseSince(minuteNow()); }
+      };
+      line.appendChild(sinceButton);
       const goToNow = button("Go to now", () => position(minuteNow()));
       bar.appendChild(goToNow);
       let previousMinute, timer, observer;
@@ -1177,6 +1257,7 @@ try {
         if (!host.isConnected) { stopClock(); return; }
         if (selectedDate !== moment().format("YYYY-MM-DD")) {
           today = false;
+          cancelSince();
           line.remove();
           goToNow.remove();
           actualLayout = renderActuals();
@@ -1426,7 +1507,7 @@ try {
       if (!moment(value, "YYYY-MM-DD", true).isValid()) { dateInput.value = selectedDate; return; }
       dateInput.disabled = true;
       clearTimeout(embeddedCoordinator.saveTimer);
-      selectedDate = value; switchSource = null; timelinePosition = null; requestedTimelineEnd = 0;
+      selectedDate = value; switchSource = startSince = null; timelinePosition = null; requestedTimelineEnd = 0;
       taskPickerKey = null;
       await writeEmbeddedState(embeddedStateSnapshot());
       await enqueueEmbedded(async () => { selectDailyNote(); await render(); });
@@ -1578,20 +1659,22 @@ try {
       if (running(e)) throw new Error("Pause this block's routine timer first");
       return SB.finishOccurrence(current, e.id, currentClock(), nextDay);
     });
-    const activate = (target, source = null, occurrence = target.id ? { planId: target.id } : target) => {
+    const activate = (target, source = null, occurrence = target.id ? { planId: target.id } : target, since = null) => {
       const category = categoryOf(target);
       const conflicts = active.filter(e => e.id !== source?.id && SB.categoryConflict(category, categoryOf(e)));
       if (conflicts.length) {
         if (source || conflicts.length > 1) { new Notice("End the conflicting active categories before starting this block."); return; }
         const prior = conflicts[0];
         const conflict = SB.categoryConflict(categoryOf(prior), category);
-        if (!window.confirm(`End ${conflict.first} and start ${conflict.second}?`)) return;
+        if (!window.confirm(`End ${conflict.first} and start ${conflict.second}${since == null ? "" : " at " + clockLabel(SB.clockMinute(since))}?`)) return;
         source = prior;
       }
       return mutate(current => {
         if (source && running(source)) throw new Error("Pause this block's routine timer first");
-        const next = SB.beginOccurrence(current, occurrence, source?.id, currentClock(), categoryOf, nextDay);
-        switchSource = null;
+        if (since != null && (selectedDate !== moment().format("YYYY-MM-DD") || since > minuteOnDate(selectedDate)))
+          throw new Error("Choose a start time at or before now on today's calendar");
+        const next = SB.beginOccurrence(current, occurrence, source?.id, since == null ? currentClock() : SB.clockMinute(since), categoryOf, nextDay, since != null);
+        switchSource = startSince = null;
         taskPickerKey = SB.activeOccurrences(next, nextDay).at(-1)?.id;
         return next;
       });
@@ -1610,16 +1693,16 @@ try {
       }
     };
     let selector;
-    const openSelector = source => {
+    const openSelector = (source, since = null) => {
       showTab("Block details");
-      if (switchSource !== (source?.id ?? null)) {
-        switchSource = source?.id ?? null; scrollToSelector = true; return render();
+      if (switchSource !== (source?.id ?? null) || startSince !== since) {
+        switchSource = source?.id ?? null; startSince = since; scrollToSelector = true; return render();
       }
       selector.scrollIntoView?.({ block: "nearest", behavior: "smooth" });
     };
     const activeActions = { endOccurrence, switchFrom: openSelector, running };
     const actualTaskPickers = new Map();
-    renderTimeline({ panel: panels.get("Calendar").panel, text, nextDay, openPicker: () => openSelector(null), start: e => activate(e), isActive, save, recordActual,
+    renderTimeline({ panel: panels.get("Calendar").panel, text, nextDay, openPicker: minute => openSelector(null, Number.isInteger(minute) ? minute : null), start: e => activate(e), isActive, save, recordActual,
       continueActual: e => activate(e, null, { actualId: e.id }), canContinue,
       saveActualRanges: changes => mutate(current => SB.editActualRanges(current, changes, categoryOf, nextDay), true),
       activeActions, chooseActualTasks: entry => actualTaskPickers.get(entry.id)?.(), plannedFor, deleteBlock, deleteBlocked });
@@ -1681,7 +1764,10 @@ try {
     const source = active.find(e => e.id === switchSource);
     selector = details.createDiv({ cls: "sb-block-selector" });
     selector.createEl("h3", { text: source ? "Switch from " + source.body : "Start a block" });
-    if (source) selector.appendChild(button("Cancel", () => openSelector(null)));
+    const chosenStart = startSince;
+    if (chosenStart != null) selector.createDiv({ cls: "sb-row", text: "Start at " + clockLabel(SB.clockMinute(chosenStart)) });
+    if (source || chosenStart != null) selector.appendChild(button("Cancel", () => openSelector(null)));
+    const activateChoice = target => activate(target, source, undefined, chosenStart);
     selector.createEl("h4", { text: "Upcoming / active blocks" });
     if (plan.start < 0) selector.createEl("div", { text: "Add a ## Plan section to the selected note.", cls: "sb-muted" });
     if (plan.revision) selector.createEl("div", { text: `Using plan revision: ${plan.revision.heading}`, cls: "sb-muted" });
@@ -1708,7 +1794,7 @@ try {
           });
         }
       }
-      row.appendChild(button(source ? "Switch here" : isPast(e) ? "Start late" : "Start", () => activate(e, source), isActive(e) || !!source && running(source)));
+      row.appendChild(button(source ? "Switch here" : chosenStart != null ? "Start" : isPast(e) ? "Start late" : "Start", () => activateChoice(e), isActive(e) || !!source && running(source)));
       await addTaskPicker(card, e, null, null, false, true);
       const scheduledProgress = e.role === "context" && e.end ? SB.progressFor(e, null, currentClock()) : null;
       if (scheduledProgress) { const bar = card.createDiv({ cls: "sb-progress" }); const fill = bar.createEl("i"); fill.style.width = `${scheduledProgress.percent}%`; }
@@ -1725,14 +1811,14 @@ try {
       for (const e of endedBlocks) {
         const row = selector.createDiv({ cls: "sb-row" });
         addBodyLabel(row, e.body, await taskEvidences(e.body));
-        row.appendChild(button("Restart", () => activate(e, source), !!source && running(source)));
+        row.appendChild(button("Restart", () => activateChoice(e), !!source && running(source)));
       }
     }
     selector.createEl("h4", { text: "Unplanned block" });
     const description = selector.createEl("input", { type: "text", placeholder: "Block description", value: "" });
     description.setAttribute("aria-label", "Unplanned block description");
     const tools = selector.createDiv({ cls: "sb-row" });
-    tools.appendChild(button("Start new block", () => activate({ body: description.value }, source), !!source && running(source)));
+    tools.appendChild(button("Start new block", () => activateChoice({ body: description.value }), !!source && running(source)));
     if (scrollToSelector) { scrollToSelector = false; selector.scrollIntoView?.({ block: "nearest", behavior: "smooth" }); }
   }
   await writeEmbeddedState(embeddedStateSnapshot());
