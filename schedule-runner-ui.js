@@ -75,7 +75,7 @@ try {
     if (!taskViews.has(path)) taskViews.set(path, []);
     taskViews.get(path).push(update);
   };
-  let syncDailyText;
+  let syncDailyText, refreshAnalysis;
   async function refreshTasks(path) {
     const target = app.vault.getAbstractFileByPath(path);
     if (!target) return;
@@ -83,9 +83,12 @@ try {
     if (path === dailyPath && !syncDailyText(content)) { await render(); return; }
     watch(path);
     for (const update of taskViews.get(path) || []) update(content);
+    if (analysisDependencies.has(path)) { selectedRecord = null; await refreshAnalysis?.(); }
     updateRoutineControls.forEach(update => update());
   }
-  let activeTab = mounted?.activeTab?.() || "Calendar";
+  let activeTab = mounted?.activeTab?.() === "Block details" ? "Block details" : "Time";
+  let timeView = mounted?.timeView?.() || "Calendar";
+  let selectedRecord = null;
   let analysisFilters = mounted?.analysisFilters?.();
   const analysisStorageKey = `schedule-runner-analysis:${app.vault.getName?.() || "vault"}:${DIR}`;
   if (!analysisFilters) {
@@ -95,13 +98,14 @@ try {
     } catch (_) {}
   }
   let analysisRevision = 0;
+  let paintCalendarFilter = () => {};
   const analysisDependencies = new Map();
   let switchSource = null, startSince = null, scrollToSelector = false;
   let taskPickerKey = null;
   const closedTaskPickers = new Set();
   root.empty(); root.addClass("sb-root");
   const style = document.createElement("style");
-  style.textContent = `.sb-root{display:grid;gap:.7em}.sb-card{border:1px solid var(--background-modifier-border);border-radius:8px;padding:.8em}.sb-active{border-color:var(--interactive-accent)}.sb-row{display:flex;gap:.5em;align-items:center;flex-wrap:wrap}.sb-row button{padding:5px 10px}.sb-task-badge{font-size:.7em;font-weight:700;letter-spacing:.06em;padding:.15em .45em;border:1px solid var(--interactive-accent);border-radius:999px;color:var(--interactive-accent)}.sb-muted{color:var(--text-muted)}.sb-error{color:var(--color-red)}.sb-progress{height:6px;background:var(--background-modifier-border);border-radius:3px;overflow:hidden}.sb-progress i{display:block;height:100%;background:var(--interactive-accent)}.sb-indent{margin-left:calc(var(--depth)*1em)}.rr-embedded{margin-top:.65em}`;
+  style.textContent = `.sb-root{display:grid;grid-template-columns:minmax(0,1fr);gap:.7em}.sb-card{border:1px solid var(--background-modifier-border);border-radius:8px;padding:.8em}.sb-active{border-color:var(--interactive-accent)}.sb-row{display:flex;gap:.5em;align-items:center;flex-wrap:wrap}.sb-row button{padding:5px 10px}.sb-task-badge{font-size:.7em;font-weight:700;letter-spacing:.06em;padding:.15em .45em;border:1px solid var(--interactive-accent);border-radius:999px;color:var(--interactive-accent)}.sb-muted{color:var(--text-muted)}.sb-error{color:var(--color-red)}.sb-progress{height:6px;background:var(--background-modifier-border);border-radius:3px;overflow:hidden}.sb-progress i{display:block;height:100%;background:var(--interactive-accent)}.sb-indent{margin-left:calc(var(--depth)*1em)}.rr-embedded{margin-top:.65em}`;
   style.textContent += `
     .sb-time-scroll{height:clamp(260px,50vh,600px);overflow:auto;border:1px solid var(--background-modifier-border);scrollbar-gutter:stable}
     .sb-axis-row{display:grid;grid-template-columns:4em minmax(0,var(--sb-plan-width,1fr)) minmax(0,var(--sb-actual-width,1fr))}
@@ -118,7 +122,13 @@ try {
     .sb-note[aria-pressed=true],.sb-range-preview{outline:2px solid var(--interactive-accent);z-index:2}
     .sb-note[aria-pressed=true],.sb-note[aria-pressed=true] .sb-edge{touch-action:none}
     .sb-note:not([aria-pressed=true]) .sb-edge{pointer-events:none}
-    .sb-panel:not([hidden]){display:grid;gap:.7em}
+    .sb-panel:not([hidden]){display:grid;grid-template-columns:minmax(0,1fr);gap:.7em}
+    .sb-note[data-filtered=true],.sb-analysis-bar[data-filtered=true]{filter:grayscale(1);opacity:.45}
+    .sb-log-row{cursor:pointer}
+    .sb-log-actions:not([hidden]){position:sticky;top:0;z-index:3;background:var(--background-primary);padding:.35em 0}
+    .sb-log-row[aria-selected=true]{background:var(--background-secondary)}
+    .sb-header-summary{flex:1 1 auto;min-width:0}
+    .sb-header-summary strong{min-width:0;overflow-wrap:anywhere}
     .sb-row [role=tab][aria-selected=true]{outline:2px solid var(--interactive-accent)}
     .sb-edge{position:absolute;left:0;width:100%;height:min(5px,25%);cursor:ns-resize}.sb-edge-start{top:0}.sb-edge-end{bottom:0}
     .sb-range-preview{position:absolute;inset-inline:0;background:var(--text-selection);pointer-events:none}
@@ -158,7 +168,7 @@ try {
 
   const button = (label, fn, disabled = false) => { const b = document.createElement("button"); b.textContent = label; b.disabled = disabled; b.onclick = fn; return b; };
   const addActiveActions = (row, hintHost, entry, { endOccurrence, switchFrom, running, dismiss }) => {
-    const switchButton = row.appendChild(button("Switch block", () => { dismiss?.(); return switchFrom(entry); }));
+    const switchButton = row.appendChild(button("Switch", () => { dismiss?.(); return switchFrom(entry); }));
     const endButton = row.appendChild(button("End", () => { dismiss?.(); return endOccurrence(entry); }));
     const hint = hintHost.createDiv({ cls: "sb-muted", text: "Pause the routine timer before switching or ending this scheduled block." });
     const update = () => {
@@ -900,6 +910,8 @@ try {
         box.textContent = item.entry.body;
         if (actual) setBlockLabel(box, label(item, true));
         box.setAttribute("data-id", item.entry.id);
+        box.setAttribute("data-tags", SB.entryTags(item.entry));
+        box.setAttribute("data-filtered", String(!SB.filterAnalysisRecords([{ tags: SB.entryTags(item.entry) }], analysisFilters?.tags || "").length));
         if (actual && item.end == null) activeBoxes.push({ box, item, start });
         box.onclick = event => {
           if (choosingSince) {
@@ -940,6 +952,10 @@ try {
       return layoutResult;
     };
     let actualLayout = renderActuals();
+    paintCalendarFilter = () => {
+      for (const box of [...planBoxes.values(), ...actualLayout.boxes.values(), ...actualLayout.mirrors.values()])
+        box.setAttribute("data-filtered", String(!SB.filterAnalysisRecords([{ tags: box.getAttribute("data-tags") }], analysisFilters?.tags || "").length));
+    };
     function paintSelection() {
       for (const [id, box] of planBoxes) box.setAttribute("aria-pressed", String(selectedLane === planLane && selected.has(id)));
       for (const [id, box] of [...actualLayout.boxes, ...actualLayout.mirrors])
@@ -1257,41 +1273,47 @@ try {
     for (const heading of headings) head.createEl("th", { text: heading, attr: { scope: "col" } });
     return table.createEl("tbody");
   }
-  function renderAnalysis(panel) {
-    panel.empty();
+  function renderTimeViews({ controls, calendar, log, report, changeDate, selectRecord, renderRecordActions }) {
     analysisFilters ??= { from: selectedDate, to: selectedDate, tags: "" };
-    const controls = panel.createDiv({ cls: "sb-row" });
     const from = controls.createEl("label", { text: "From " }).createEl("input", { type: "date", value: analysisFilters.from, attr: { "aria-label": "Analysis start date" } });
     const to = controls.createEl("label", { text: "To " }).createEl("input", { type: "date", value: analysisFilters.to, attr: { "aria-label": "Analysis end date" } });
     const tags = controls.createEl("label", { text: "Tags " }).createEl("input", { type: "search", value: analysisFilters.tags, placeholder: "e.g. w,p", attr: { "aria-label": "Filter activity tags" } });
     tags.title = "Match tag text, ignoring case. Use commas for alternatives.";
-    const content = panel.createDiv();
-    let dates = [], records = [], loaded = false;
+    const content = report;
+    const overview = calendar.createDiv();
+    const logContent = log.createDiv();
+    let dates = [], records = [], loaded = false, updateLogActions;
+    updateRoutineControls.push(() => updateLogActions?.());
     const setFilters = () => {
       Object.assign(analysisFilters, { from: from.value, to: to.value, tags: tags.value });
       try { sessionStorage.setItem(analysisStorageKey, JSON.stringify(analysisFilters)); } catch (_) {}
     };
     function draw() {
       if (!loaded) return;
-      content.empty();
+      content.empty(); overview.empty(); logContent.empty(); updateLogActions = null;
       const filtered = SB.filterAnalysisRecords(records, tags.value);
       const reportRecords = config.analysisIncludeOpenBlocks ? filtered : filtered.filter(record => !record.provisional);
       const displayGroups = modes.groups.filter(group => group.analysisRow);
       const tracks = displayGroups.map(group => ({ group, label: group.label, records: [] }));
       const other = { label: "Other", records: [] };
-      for (const record of filtered) {
+      for (const record of records) {
         const categories = SB.groupCategories(modes, record.tags, record.category, displayGroups);
         const assigned = tracks.filter(track => Object.hasOwn(categories, track.group.name));
         for (const track of assigned.length ? assigned : [other]) track.records.push(record);
       }
       tracks.push(other);
       for (const track of tracks) track.rows = SB.analysisRows(track.records, dates);
-      const last = filtered.reduce((end, record) => Math.max(end, record.end), SB.DAY_MINUTES);
+      const last = records.reduce((end, record) => Math.max(end, record.end), SB.DAY_MINUTES);
       const extent = Math.ceil(last / 180) * 180;
-      content.createEl("h3", { text: "Daily timeline" });
-      const details = content.createDiv({ cls: "sb-analysis-detail", text: "UTC clocks on each Daily Note. Select a line to see activity details.", attr: { role: "status" } });
+      const singleDay = dates.length === 1 && dates[0] === selectedDate;
+      overview.hidden = singleDay;
+      for (const child of calendar.children) if (child !== overview) child.hidden = !singleDay;
+      paintCalendarFilter();
+      overview.createEl("h3", { text: "Daily timeline" });
+      const details = overview.createDiv({ cls: "sb-analysis-detail", text: "UTC clocks on each Daily Note. Select a line to see activity details.", attr: { role: "status" } });
       let selectedBar;
-      const scroll = content.createDiv({ cls: "sb-analysis-scroll" });
+      const overviewActions = overview.createDiv({ cls: "sb-row" });
+      const scroll = overview.createDiv({ cls: "sb-analysis-scroll" });
       const chart = scroll.createDiv({ cls: "sb-analysis-chart" });
       chart.style.minWidth = `${13 + 36 * extent / SB.DAY_MINUTES}em`;
       chart.style.setProperty("--sb-analysis-grid", `${180 / extent * 100}%`);
@@ -1314,12 +1336,15 @@ try {
             selectedBar = bar;
             bar.setAttribute("aria-pressed", "true");
             details.textContent = description;
+            overviewActions.empty();
+            overviewActions.appendChild(button("Edit block", () => selectRecord(record, draw)));
           }));
           bar.addClass("sb-analysis-bar");
           bar.title = description;
           bar.setAttribute("aria-label", description);
           bar.setAttribute("aria-pressed", "false");
           bar.setAttribute("data-provisional", String(record.provisional));
+          bar.setAttribute("data-filtered", String(!SB.filterAnalysisRecords([record], tags.value).length));
           bar.style.setProperty("--sb-mode-color", SB.modeColor(modes, record.tags, record.category));
           bar.style.left = `${record.start / extent * 100}%`;
           bar.style.width = `${record.duration / extent * 100}%`;
@@ -1331,16 +1356,35 @@ try {
         dateLabel.style.gridRow = `span ${tracks.length}`;
         for (const track of tracks) drawTrack(track.rows[index], track.label);
       }
-      if (!filtered.length) content.createDiv({ cls: "sb-muted", text: "No matching records in the selected date range." });
-      if (filtered.some(record => record.provisional)) content.createDiv({ cls: "sb-muted", text: "Dashed lines mark open blocks, with elapsed time through the last refresh." });
-      content.createEl("h3", { text: "Records" });
-      const body = analysisTable(content, ["Date", "Start", "End", "Duration", "Tags", "Notes"]);
-      for (const record of reportRecords) {
-        const row = body.createEl("tr");
-        row.createEl("td").appendChild(button(record.date, () => openSource(record.path, record.line)));
+      if (!filtered.length) overview.createDiv({ cls: "sb-muted", text: "No matching records in the selected date range." });
+      if (records.some(record => record.provisional)) overview.createDiv({ cls: "sb-muted", text: "Dashed lines mark open blocks, with elapsed time through the last refresh." });
+      const actionHost = logContent.createDiv({ cls: "sb-log-actions" });
+      const actions = actionHost.createDiv({ cls: "sb-row" });
+      const body = analysisTable(logContent, ["Date", "Start", "End", "Duration", "Tags", "Notes"]);
+      const chosen = records.find(record => selectedRecord?.date === record.date && selectedRecord?.line === record.line);
+      actionHost.hidden = !chosen;
+      if (chosen) {
+        actions.createSpan({ text: chosen.date, cls: "sb-muted" });
+        actions.createSpan({ text: [chosen.tags, chosen.notes].filter(Boolean).join(" ") });
+        updateLogActions = renderRecordActions(actions, chosen);
+        if (!updateLogActions) actions.createSpan({ cls: "sb-error", text: "Block editing is unavailable for this record." });
+        actions.appendChild(button("Open source", () => openSource(chosen.path, chosen.line)));
+      }
+      const ordered = [...filtered].sort((a, b) => b.date.localeCompare(a.date) || b.start - a.start);
+      for (const record of ordered) {
+        const row = body.createEl("tr", { cls: "sb-log-row" });
+        const selected = selectedRecord?.date === record.date && selectedRecord?.line === record.line;
+        row.setAttribute("aria-selected", String(selected));
+        row.onclick = () => selectRecord(record, draw);
+        const dateButton = row.createEl("td").appendChild(button(record.date, event => {
+          event?.stopPropagation(); return selectRecord(record, draw);
+        }));
+        dateButton.setAttribute("aria-label", "Select activity " + record.date + " " + analysisClock(record.start));
+        dateButton.setAttribute("aria-pressed", String(selected));
         for (const value of [analysisClock(record.start), analysisClock(record.end) + (record.provisional ? " (open)" : ""), analysisDuration(record.duration), record.tags, record.notes])
           row.createEl("td", { text: value });
       }
+      if (!ordered.length) logContent.createDiv({ cls: "sb-muted", text: "No matching activities." });
       content.createEl("h3", { text: "Summary" });
       const summary = analysisTable(content, ["Mode", "Count", "Total time"]);
       for (const total of SB.summarizeModes(modes, reportRecords)) {
@@ -1357,7 +1401,7 @@ try {
       const revision = ++analysisRevision;
       setFilters();
       loaded = false;
-      content.empty();
+      content.empty(); overview.empty(); logContent.empty();
       analysisDependencies.clear();
       if (!validAnalysisDate(from.value) || !validAnalysisDate(to.value)) {
         content.createDiv({ cls: "sb-muted", text: "Choose valid start and end dates." });
@@ -1384,7 +1428,7 @@ try {
           if (text != null) {
             const nextDay = { text: await readDay(addAnalysisDays(date, 1)), isSleep };
             const openEnd = date === today ? minuteOnDate(date, now) : null;
-            for (const record of SB.analysisRecords(text, date, openEnd, nextDay)) data.push({ ...record, path });
+            for (const record of SB.analysisRecords(text, date, openEnd, nextDay)) data.push({ ...record, path, sourceStamp: paths.get(path) });
           }
           if (date === last) break;
         }
@@ -1397,7 +1441,12 @@ try {
         content.createDiv({ cls: "sb-error", text: `Could not load activity records: ${error.message}` });
       }
     }
-    const setRange = (start, end) => { from.value = start; to.value = end; return load(); };
+    const updateRange = () => {
+      setFilters(); selectedRecord = null;
+      if (validAnalysisDate(from.value) && from.value === to.value) return changeDate(from.value);
+      return load();
+    };
+    const setRange = (start, end) => { from.value = start; to.value = end; return updateRange(); };
     const today = () => moment().format("YYYY-MM-DD");
     controls.appendChild(button("Today", () => setRange(today(), today())));
     controls.appendChild(button("Last 7 days", () => setRange(addAnalysisDays(today(), -6), today())));
@@ -1405,8 +1454,9 @@ try {
       const date = today(), weekday = new Date(`${date}T00:00:00Z`).getUTCDay();
       return setRange(addAnalysisDays(date, -((weekday + 6) % 7)), date);
     }));
-    from.onchange = to.onchange = load;
-    tags.oninput = () => { setFilters(); draw(); };
+    from.onchange = to.onchange = updateRange;
+    tags.oninput = () => { setFilters(); selectedRecord = null; draw(); };
+    refreshAnalysis = load;
     return load();
   }
 
@@ -1415,17 +1465,19 @@ try {
     selectDailyNote();
     disposeTimeline?.();
     disposeTimeline = restoreNowAfterAttach = null;
+    paintCalendarFilter = () => {};
+    refreshAnalysis = null;
     taskViews.clear();
     updateRoutineControls.length = 0;
     watch(dailyPath);
     embeddedCoordinator.disposers.splice(0).forEach(dispose => dispose());
     [...root.children].filter(x => x !== style).forEach(x => x.remove());
     const title = root.createEl("div", { cls: "sb-row" });
-    const dateLabel = title.createEl("label", { text: "Daily note " });
+    const summary = title.createDiv({ cls: "sb-row sb-header-summary" });
+    const dateLabel = summary.createEl("label", { text: "Daily note " });
     const dateInput = dateLabel.createEl("input", { type: "date", value: selectedDate });
     dateInput.setAttribute("aria-label", "Daily note date");
-    dateInput.onchange = async () => {
-      const value = dateInput.value;
+    const changeDate = async value => {
       if (!moment(value, "YYYY-MM-DD", true).isValid()) { dateInput.value = selectedDate; return; }
       dateInput.disabled = true;
       clearTimeout(embeddedCoordinator.saveTimer);
@@ -1434,9 +1486,16 @@ try {
       await writeEmbeddedState(embeddedStateSnapshot());
       await enqueueEmbedded(async () => { selectDailyNote(); await render(); });
     };
-    title.createEl("strong", { text: `Local Daily Note · UTC block clocks · ${dailyPath}` });
+    dateInput.onchange = () => {
+      const value = dateInput.value;
+      if (!validAnalysisDate(value)) { dateInput.value = selectedDate; return; }
+      analysisFilters = { from: value, to: value, tags: analysisFilters?.tags || "" };
+      selectedRecord = null;
+      return changeDate(value);
+    };
+    summary.createEl("strong", { text: `Local Daily Note · UTC block clocks · ${dailyPath}` });
     title.appendChild(button("Open daily note", () => openSource(dailyPath), !file));
-    title.appendChild(button("Refresh", render));
+    title.appendChild(button("Refresh", () => { selectedRecord = null; return render(); }));
     const undo = window[UNDO_KEY];
     title.appendChild(button(undo?.timeEdit && undo.path === dailyPath ? "Undo time change" : "Undo", async () => {
       if (!undo || window[UNDO_KEY] !== undo || undo.path !== dailyPath || Date.now() > undo.expires) return;
@@ -1462,13 +1521,12 @@ try {
       } else {
         await app.vault.modify(file, result.text);
       }
-      window[UNDO_KEY] = null; await render();
+      window[UNDO_KEY] = null; selectedRecord = null; await render();
     }, !undo || undo.path !== dailyPath || Date.now() > undo.expires));
     const tabs = root.createDiv({ cls: "sb-row" });
     tabs.setAttribute("role", "tablist");
     tabs.setAttribute("aria-label", "Schedule view");
-    const names = ["Calendar", "Block details", "Time analysis"], panels = new Map();
-    let needsScheduleIds = false;
+    const names = ["Time", "Block details"], panels = new Map();
     const showTab = name => {
       activeTab = name;
       for (const [label, { control, panel }] of panels) {
@@ -1476,10 +1534,10 @@ try {
         control.setAttribute("aria-selected", String(label === name));
         control.tabIndex = label === name ? 0 : -1;
       }
-      if (name === "Time analysis") return renderAnalysis(panels.get(name).panel);
-      analysisRevision++;
-      if (needsScheduleIds) return render();
+      if (calendarPanel) calendarPanel.hidden = name !== "Time" || timeView !== "Calendar";
+      if (needsScheduleIds && (name === "Block details" || timeView === "Calendar" && analysisFilters?.from === analysisFilters?.to)) return render();
     };
+    let calendarPanel, needsScheduleIds = false;
     for (const [index, name] of names.entries()) {
       const control = tabs.appendChild(button(name, () => showTab(name)));
       const panel = root.createDiv({ cls: "sb-panel" });
@@ -1495,22 +1553,71 @@ try {
       };
       panels.set(name, { control, panel });
     }
-    await showTab(activeTab);
-    const scheduleMessage = (message, cls) => {
-      for (const name of ["Calendar", "Block details"]) panels.get(name).panel.createDiv({ text: message, cls });
+    const timePanel = panels.get("Time").panel;
+    const filters = timePanel.createDiv({ cls: "sb-row" });
+    const viewTabs = timePanel.createDiv({ cls: "sb-row" });
+    viewTabs.setAttribute("role", "tablist");
+    viewTabs.setAttribute("aria-label", "Time view");
+    calendarPanel = timePanel.createDiv({ cls: "sb-panel" });
+    const logPanel = timePanel.createDiv({ cls: "sb-panel" });
+    calendarPanel.setAttribute("role", "tabpanel");
+    calendarPanel.setAttribute("aria-label", "Calendar");
+    logPanel.setAttribute("role", "tabpanel");
+    logPanel.setAttribute("aria-label", "Log");
+    const report = timePanel.createDiv();
+    const viewControls = new Map();
+    const showTimeView = name => {
+      timeView = name;
+      const result = showTab("Time");
+      logPanel.hidden = name !== "Log";
+      for (const [label, control] of viewControls) {
+        control.setAttribute("aria-selected", String(label === name));
+        control.tabIndex = label === name ? 0 : -1;
+      }
+      return result;
     };
-    if (!file) { scheduleMessage("The selected Daily Note does not exist. Create it to add a Plan.", "sb-muted"); return; }
+    for (const name of ["Calendar", "Log"]) {
+      const control = viewTabs.appendChild(button(name, () => showTimeView(name)));
+      control.setAttribute("role", "tab");
+      control.onkeydown = event => {
+        if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+        event.preventDefault();
+        const next = event.key === "Home" ? "Calendar" : event.key === "End" ? "Log" : name === "Calendar" ? "Log" : "Calendar";
+        showTimeView(next); viewControls.get(next).focus();
+      };
+      viewControls.set(name, control);
+      control.setAttribute("aria-selected", String(name === timeView));
+      control.tabIndex = name === timeView ? 0 : -1;
+    }
+    logPanel.hidden = timeView !== "Log";
+    await showTab(activeTab);
+    let renderRecordActions = () => {};
+    const selectRecord = async (record, redraw) => {
+      if (stamp(record.path) !== record.sourceStamp) { selectedRecord = null; new Notice("The Daily Note changed. Refresh and select the activity again."); return render(); }
+      selectedRecord = { date: record.date, line: record.line };
+      timeView = "Log"; activeTab = "Time";
+      if (selectedDate !== record.date) return changeDate(record.date);
+      if (needsScheduleIds) return render();
+      showTimeView("Log");
+      redraw();
+    };
+    const loadTime = () => renderTimeViews({ controls: filters, calendar: calendarPanel, log: logPanel, report, changeDate, selectRecord,
+      renderRecordActions: (row, record) => renderRecordActions(row, record) });
+    const scheduleMessage = (message, cls) => {
+      for (const panel of [calendarPanel, panels.get("Block details").panel]) panel.createDiv({ text: message, cls });
+    };
+    if (!file) { scheduleMessage("The selected Daily Note does not exist. Create it to add a Plan.", "sb-muted"); return loadTime(); }
     let text = await app.vault.read(file);
     const repairedActual = SB.ensureActualIds(text);
-    if (repairedActual.errors.length) { repairedActual.errors.forEach(message => scheduleMessage(message, "sb-error")); return; }
+    if (repairedActual.errors.length) { repairedActual.errors.forEach(message => scheduleMessage(message, "sb-error")); return loadTime(); }
     if (repairedActual.changed) {
-      if (activeTab === "Time analysis") { needsScheduleIds = true; return; }
+      if (activeTab === "Time" && !selectedRecord && (timeView === "Log" || analysisFilters?.from !== analysisFilters?.to)) { needsScheduleIds = true; return loadTime(); }
       await write(text, repairedActual.text); new Notice(`Assigned ${repairedActual.assigned.length} Actual Block ID${repairedActual.assigned.length === 1 ? "" : "s"}`); return;
     }
     const repaired = SB.ensurePlanIds(text);
-    if (repaired.errors.length) { repaired.errors.forEach(message => scheduleMessage(message, "sb-error")); return; }
+    if (repaired.errors.length) { repaired.errors.forEach(message => scheduleMessage(message, "sb-error")); return loadTime(); }
     if (repaired.changed) {
-      if (activeTab === "Time analysis") { needsScheduleIds = true; return; }
+      if (activeTab === "Time" && !selectedRecord && (timeView === "Log" || analysisFilters?.from !== analysisFilters?.to)) { needsScheduleIds = true; return loadTime(); }
       await write(text, repaired.text); new Notice(`Assigned ${repaired.assigned.length} Scheduled Block ID${repaired.assigned.length === 1 ? "" : "s"}`); return;
     }
     const nextPath = pathForDate(addAnalysisDays(selectedDate, 1));
@@ -1555,7 +1662,7 @@ try {
         if (current !== text || stamp(nextPath) !== nextStamp)
           throw new Error("The Daily Note changed. Refresh and retry.");
         const after = fn(current);
-        if (after !== current) await write(current, after, timeEdit);
+        if (after !== current) { selectedRecord = null; await write(current, after, timeEdit); }
       } catch (error) { new Notice(error.message); }
     });
     const save = (changes, addition) => mutate(current => SB.editPlan(current, changes, addition, isSleep), !addition);
@@ -1676,7 +1783,7 @@ try {
         } else add("Continue now", () => activate(entry, null, { actualId: entry.id }), !canContinue(entry));
       } else {
         add("Choose tasks", chooseTasks, false, false);
-        add(hasOccurred(entry) ? "Continue now" : "Start now", () => activate(entry), isActive(entry));
+        add(hasOccurred(entry) ? "Continue now" : "Start", () => activate(entry), isActive(entry));
         add("Move plan to now", async () => {
           const start = SB.timeMinutes(currentClock());
           if (isSleep(entry) && (item.inferredEnd || item.end == null)) return save([{ id: entry.id, start, end: null }]);
@@ -1699,7 +1806,7 @@ try {
       update();
       return update;
     };
-    renderTimeline({ panel: panels.get("Calendar").panel, text, nextDay, openPicker: minute => openSelector(null, Number.isInteger(minute) ? minute : null), save, recordActual, saveActualRanges, plannedFor, addBlockActions });
+    renderTimeline({ panel: calendarPanel, text, nextDay, openPicker: minute => openSelector(null, Number.isInteger(minute) ? minute : null), save, recordActual, saveActualRanges, plannedFor, addBlockActions });
     const actualItems = SB.actualIntervals(text, nextDay);
     const attachedRoutineKeys = new Set();
     if (state.mainChain.length || state.contexts.length) {
@@ -1741,22 +1848,11 @@ try {
         }));
       }
     }
-    const endedContexts = actualItems
-      .filter(item => item.inferredEnd || (item.entry.role === "context" && item.entry.end))
-      .slice(-5).reverse();
-    if (endedContexts.length) {
-      details.createEl("h3", { text: "Recently ended" });
-      for (const item of endedContexts) {
-        const e = item.entry;
-        const row = details.createEl("div", { cls: "sb-row sb-muted" }); row.createEl("span", { text: e.body });
-        const planned = plannedFor(e);
-        if (planned?.end) {
-          const late = SB.overnightEnd(item.start, item.end) - SB.overnightEnd(SB.timeMinutes(planned.start), SB.timeMinutes(planned.end));
-          if (late > 0) row.createEl("span", { text: `Ended ${late}m late`, cls: "sb-error" });
-        }
-        updateRoutineControls.push(addBlockActions(row, row, item, true));
-      }
-    }
+    renderRecordActions = (row, record) => {
+      const item = SB.actualIntervals(text, nextDay).find(item => item.entry.line === record.line);
+      if (record.date !== selectedDate || !item) return;
+      return addBlockActions(row, row, item, true);
+    };
     const source = active.find(e => e.id === switchSource);
     selector = details.createDiv({ cls: "sb-block-selector" });
     selector.createEl("h3", { text: source ? "Switch from " + source.body : "Start a block" });
@@ -1790,7 +1886,7 @@ try {
           });
         }
       }
-      row.appendChild(button(source ? "Switch here" : chosenStart != null ? "Start" : isPast(e) ? "Start late" : "Start", () => activateChoice(e), isActive(e) || !!source && running(source)));
+      row.appendChild(button(source ? "Switch here" : "Start", () => activateChoice(e), isActive(e) || !!source && running(source)));
       await addTaskPicker(card, e, null, null, false, true);
       const scheduledProgress = e.role === "context" && e.end ? SB.progressFor(e, null, currentClock()) : null;
       if (scheduledProgress) { const bar = card.createDiv({ cls: "sb-progress" }); const fill = bar.createEl("i"); fill.style.width = `${scheduledProgress.percent}%`; }
@@ -1814,8 +1910,10 @@ try {
     const description = selector.createEl("input", { type: "text", placeholder: "Block description", value: "" });
     description.setAttribute("aria-label", "Unplanned block description");
     const tools = selector.createDiv({ cls: "sb-row" });
-    tools.appendChild(button("Start new block", () => activateChoice({ body: description.value }), !!source && running(source)));
+    const startNew = tools.appendChild(button("Start", () => activateChoice({ body: description.value }), !!source && running(source)));
+    startNew.setAttribute("aria-label", "Start new block");
     if (scrollToSelector) { scrollToSelector = false; selector.scrollIntoView?.({ block: "nearest", behavior: "smooth" }); }
+    await loadTime();
   }
   await writeEmbeddedState(embeddedStateSnapshot());
   await render();
@@ -1823,6 +1921,7 @@ try {
     root, configKey,
     current: () => [...dependencies, ...analysisDependencies].every(([path, value]) => stamp(path) === value),
     activeTab: () => activeTab,
+    timeView: () => timeView,
     analysisFilters: () => analysisFilters,
     restoreNowAfterAttach: () => restoreNowAfterAttach?.(),
     disposeTimeline: () => { analysisRevision++; disposeTimeline?.(); },

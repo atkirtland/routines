@@ -50,20 +50,20 @@ Add planned intervals to the Daily Note. All schedule clocks use UTC. The date p
 - 0910-0935 Pomodoro ^p-pom
 ```
 
-Use **Calendar** for the timeline and **Block details** for the active cards and block picker. The timeline shows Plan and Actual side by side and continues past UTC midnight. Scroll toward the bottom to automatically extend the timeline by another day. Today opens at the now line. Select a block to inspect its times and actions. Use **Open daily note** beside the date picker to open the selected Daily Note in another Obsidian tab.
+Use **Time → Calendar** for the timeline and **Block details** for the active cards and block picker. The timeline shows Plan and Actual side by side and continues past UTC midnight. Scroll toward the bottom to automatically extend the timeline by another day. Today opens at the now line. Select a block to inspect its times and actions. Use **Open daily note** beside the date picker to open the selected Daily Note in another Obsidian tab.
 
 - Overlapping plans appear side by side. Drag along the narrow right edge of Plan, or through empty Plan space with a mouse, to create a block, including during an existing plan. Click or tap a block first to select it. Select the start or end time button to enter an exact UTC time. Drag the selected block to move it or drag its top or bottom edge to resize it. Other blocks keep their times.
 - Creating, moving, or resizing in either column snaps to the nearest unselected block’s start or end in Plan or Actual, or to the Now line on today’s calendar, within two minutes. Otherwise it snaps to the nearest five-minute mark. The details row above the calendar shows the proposed start and end while you drag. Choose **Select region**, then click a highlighted block and drag it to move the selection together with its spacing intact. **Undo time change** restores the previous times for the entire edit and stays available until the next schedule change.
 - **Add since…** on the Now line starts an ongoing activity at an earlier time. Select a block’s end, click empty timeline space, or choose **Now**. Edit the selected UTC time if needed, then choose **Choose block →** to select the activity.
-- **Start now** records an occurrence at the current time. **Move plan to now** changes the plan. The picker includes earlier missed blocks, restarts, and unplanned activities.
-- Right-click a calendar block to open the same actions as its timeline details. Active Actual cards in **Block details** also show their start time, **Edit tags and comment**, **Choose tasks**, **Switch block**, **End**, and **Delete** directly. Edit tags and comment together in a single field, keeping the task links. **Continue now** opens a new Actual entry for the same block with its own Markdown anchor. Continuing from Actual carries forward that entry’s tags, description, and task links. Continuing from Plan uses the current plan.
+- **Start** records an occurrence at the current time. **Move plan to now** changes the plan. The picker includes earlier missed blocks, restarts, and unplanned activities.
+- Right-click a calendar block to open the same actions as its timeline details. Active Actual cards in **Block details** also show their start time, **Edit tags and comment**, **Choose tasks**, **Switch**, **End**, and **Delete** directly. Edit tags and comment together in a single field, keeping the task links. **Continue now** opens a new Actual entry for the same block with its own Markdown anchor. Continuing from Actual carries forward that entry’s tags, description, and task links. Continuing from Plan uses the current plan.
 - Choose **Delete** from a Plan or Actual block’s actions and confirm to remove that entry. Its corresponding entries in the other column and any linked tasks remain. Pause a running routine before deleting its active block. **Undo** restores the entry.
-- The **Start a block** section is always available at the bottom. Start a planned or unplanned block there while other blocks are active. **Switch block** on an active occurrence ends that occurrence and starts the selected one at the same instant. **End** closes the occurrence. Pause its running routine before ending or switching it.
+- The **Start a block** section is always available at the bottom. Start a planned or unplanned block there while other blocks are active. **Switch** on an active occurrence ends that occurrence and starts the selected one at the same instant. **End** closes the occurrence. Pause its running routine before ending or switching it.
 - The runner matches comma-separated tags from the first token of a block against mode patterns in `config/time/modes.json` at the vault root (configurable via `config.modesPath`). Named groups determine exclusivity, color priority, and analysis rows. See [Mode groups](#mode-groups).
 - Drag to create Plan or Actual intervals that cross midnight or start afterward. Hours continue counting on the same note, so `2330-2515` represents 23:30 through 01:15 the next UTC day. Older Actual ranges that wrap to a smaller clock value also retain their early-morning display. Overlapping Actual intervals appear side by side.
 - Drag along the right edge of Actual to log a completed block, including during an existing block. With a mouse, you can also drag through empty Actual space.
-- Drag a completed Actual block to move it or drag either edge to resize it. An active block has a draggable start edge and stays open until you choose **End** or **Switch block**.
-- Active occurrences have an open range such as `0910-`. Each stays open until explicitly ended or switched, even after its tasks finish or the scheduled end passes. Final sleep blocks can also end at the next Daily Note's first activity. Select a recorded start or end time in the active or recently ended list to edit it.
+- Drag a completed Actual block to move it or drag either edge to resize it. An active block has a draggable start edge and stays open until you choose **End** or **Switch**.
+- Active occurrences have an open range such as `0910-`. Each stays open until explicitly ended or switched, even after its tasks finish or the scheduled end passes. Final sleep blocks can also end at the next Daily Note's first activity. Select a recorded start or end time on an active card or in **Time → Log** to edit it.
 
 Use `HHMM- z` in both Plan and Actual for sleep at the end of a day.
 
@@ -75,7 +75,7 @@ Use `HHMM- z` in both Plan and Actual for sleep at the end of a day.
 - 2330- z Sleep
 ```
 
-The runner infers each sleep end from the earliest activity in the corresponding section of the following Daily Note. For example, a planned start at `0700` the next day ends the Plan sleep at `3100` on its original note. Actual sleep uses the next day's Actual start and counts as completed in Time analysis once that activity exists. The open range stays in Markdown, so the inferred end follows changes to the next day. If the following section has no activity, sleep stays open. Explicit end times take precedence, and older start-only final sleep blocks are also supported.
+The runner infers each sleep end from the earliest activity in the corresponding section of the following Daily Note. For example, a planned start at `0700` the next day ends the Plan sleep at `3100` on its original note. Actual sleep uses the next day's Actual start and counts as completed in Time once that activity exists. The open range stays in Markdown, so the inferred end follows changes to the next day. If the following section has no activity, sleep stays open. Explicit end times take precedence, and older start-only final sleep blocks are also supported.
 
 Existing start-only entries, nested plans, `+25m` annotations, and `HHMM —` boundaries remain readable. The timeline infers a legacy span from its enclosing interval or next main-line boundary. A question mark marks an unspecified end. Editing a span can make neighboring legacy spans explicit to preserve their timing.
 
@@ -133,21 +133,21 @@ The shared `modes.json` has two top-level objects, `groups` and `modes`. The for
 
 Keep each mode's `pattern`, `label`, `color`, optional `alwaysShow`, and automation settings under its entry in `modes`. Older flat mode files are still readable. A mode file without groups still supplies colors and summary modes. If there is no modes file, the runner uses the six primary categories in the default intentional group with their fallback colors.
 
-## Time analysis
+## Time
 
-Open **Time analysis** to inspect recorded Actual intervals across an inclusive range of Daily Note dates. Set **From** and **To**, or choose **Today**, **Last 7 days**, or **This week** (Monday through today). Search tags using case-insensitive fragments separated by commas, for example `w,p`. An empty filter shows all recorded activities. The selected range and tag filter are retained when the view refreshes.
+Open **Time** and choose **Calendar** or **Log**. Both use the date range and tag filter above the view buttons. Set **From** and **To**, or choose **Today**, **Last 7 days**, or **This week** (Monday through today). Search tags using case-insensitive fragments separated by commas, for example `w,p`. The selected range and tag filter are retained when the view refreshes. The Daily Note date in the header selects a single day and determines which note the block picker and source button use.
 
-Daily timelines use the same UTC clocks as the calendar. An interval such as `2330-2515` stays on its originating note's date and contributes 1h 45m. The horizontal time axis extends to show later hours when needed. Each configured analysis group has its own row, and activities outside those groups appear in the Other row. An activity matching several displayed groups appears in each corresponding row. Overlapping activities within a row occupy separate lanes. Activities appear as colored lines using the configured mode colors. Hover over or select a line to see its details. Select a date in the record table to open its source note in another tab.
+Calendar shows the editable Plan and Actual timeline for a single date. Longer ranges show compact daily timelines of Actual blocks. Non-matching blocks are dimmed without changing their positions or the layout of overlapping activities. The compact timeline uses the same UTC clocks and mode colors, with separate rows for configured analysis groups and Other. Hover over or select a line to see its details, then use **Edit block** to select it in Log.
 
-The record table shows dates, start and end times, durations, tags and notes. The mode summary counts matching records and sums their durations. A record matching several modes contributes once to each matching mode; overlapping records contribute their individual durations. Modes with `alwaysShow: true` appear even when their count is zero.
+Log lists matching Actual blocks in reverse chronological order, including active blocks on today's note. Select a row to show its editing controls and **Open source**. Selecting a historical record focuses its originating Daily Note for editing, and assigns missing schedule IDs when necessary. The date range stays selected.
 
-The daily timeline always includes open blocks on today's Daily Note. The record table and summary include completed intervals by default. To include elapsed time for open blocks in those reports, enable this setting in `schedule-runner.md`:
+The mode summary is available in both views. It counts matching records and sums their durations. A record matching several modes contributes once to each matching mode. Modes with `alwaysShow: true` appear even when their count is zero. The summary includes completed intervals by default. To include elapsed time for open blocks, enable this setting in `schedule-runner.md`:
 
 ```js
 analysisIncludeOpenBlocks: true,
 ```
 
-Open blocks appear as dashed lines and their provisional elapsed duration updates on refresh. Historical open blocks are excluded. Sleep blocks with an inferred next-day endpoint are included as completed intervals. Analysis reads the configured Daily Notes on demand, including notes without block IDs.
+Open blocks appear as dashed lines in the compact timeline and their provisional elapsed duration updates on refresh. Historical open blocks are excluded. Sleep blocks with an inferred next-day endpoint are included as completed intervals. Browsing date ranges reads notes on demand, including notes without block IDs.
 
 ## Project codes
 

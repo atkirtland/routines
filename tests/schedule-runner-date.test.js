@@ -55,7 +55,7 @@ async function load(cacheDir) {
   let root = await load();
   assert.equal(find(root, x => x.type === "date").value, today);
   assert(find(root, x => x.textContent === "Open daily note").disabled, "A missing daily note cannot be opened");
-  assert(find(root, x => x.textContent === "Time analysis"), "Analysis remains accessible when the selected daily note is missing");
+  assert(find(root, x => x.textContent === "Time"), "Analysis remains accessible when the selected daily note is missing");
   const input = find(root, x => x.type === "date");
   input.value = "2026-09-26";
   await input.onchange();
