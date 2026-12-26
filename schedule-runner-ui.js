@@ -88,9 +88,11 @@ try {
   }
   let activeTab = mounted?.activeTab?.() === "Block details" ? "Block details" : "Time";
   let timeView = mounted?.timeView?.() || "Calendar";
-  const mapSelection = mounted?.mapSelection?.() || { date: selectedDate, level: "Year", camera: { azimuth: 0, tilt: 50 }, dayCamera: { azimuth: 0, tilt: 0 } };
+  const mapSelection = mounted?.mapSelection?.() || { date: selectedDate, level: "Year", camera: { azimuth: 0, tilt: 50 }, dayCamera: { azimuth: 25, tilt: 55 } };
   mapSelection.level ??= "Year";
-  mapSelection.dayCamera ??= { azimuth: 0, tilt: 0 };
+  mapSelection.dayCamera ??= { azimuth: 25, tilt: 55 };
+  mapSelection.dayLayout ??= "Helix";
+  mapSelection.clockCamera ??= { azimuth: 0, tilt: 0 };
   let selectedRecord = null;
   let analysisFilters = mounted?.analysisFilters?.();
   const analysisStorageKey = `schedule-runner-analysis:${app.vault.getName?.() || "vault"}:${DIR}`;
@@ -191,6 +193,7 @@ try {
     .sb-time-map svg .sb-map-select{cursor:pointer;outline:none}
     .sb-time-map svg .sb-map-select:hover,.sb-time-map svg .sb-map-select:focus-visible{stroke:var(--interactive-accent);stroke-width:3}
     .sb-time-map svg .sb-map-guide{fill:none;stroke:var(--text-muted);opacity:.4}
+    .sb-time-map svg .sb-map-hour-guide{opacity:.22}
     .sb-time-map svg .sb-map-arc:hover,.sb-time-map svg .sb-map-arc:focus-visible{stroke-width:9}
     .sb-time-map svg .sb-map-active{stroke:var(--interactive-accent);stroke-width:2}
     .sb-time-map svg .sb-map-arc[aria-pressed=true]{stroke-width:9}
@@ -1340,9 +1343,24 @@ try {
     const phase = mapTurn * (day % 7) / 7;
     const radius = 225 + 15 * Math.cos(phase);
     const point = [radius * Math.cos(angle), radius * Math.sin(angle), mapYearPitch * fraction + 15 * Math.sin(phase)];
-    const horizontal = [-Math.sin(angle), Math.cos(angle), 0];
-    const vertical = [-Math.sin(phase) * Math.cos(angle), -Math.sin(phase) * Math.sin(angle), Math.cos(phase)];
-    return { point, horizontal, vertical };
+    const normal = [Math.cos(phase) * Math.cos(angle), Math.cos(phase) * Math.sin(angle), Math.sin(phase)];
+    // A stable moving frame: the radial normal and the tangent of the weekly coil.
+    const annualRate = mapTurn / 365.2425, weeklyRate = mapTurn / 7;
+    const tangent = [
+      -radius * Math.sin(angle) * annualRate - 15 * Math.sin(phase) * Math.cos(angle) * weeklyRate,
+      radius * Math.cos(angle) * annualRate - 15 * Math.sin(phase) * Math.sin(angle) * weeklyRate,
+      mapYearPitch / 365.2425 + 15 * Math.cos(phase) * weeklyRate
+    ];
+    const parallel = tangent.reduce((sum, value, axis) => sum + value * normal[axis], 0);
+    const direction = tangent.map((value, axis) => value - parallel * normal[axis]);
+    const lengthwise = direction.map(value => value / Math.hypot(...direction));
+    const binormal = [lengthwise[1] * normal[2] - lengthwise[2] * normal[1], lengthwise[2] * normal[0] - lengthwise[0] * normal[2], lengthwise[0] * normal[1] - lengthwise[1] * normal[0]];
+    return { point, lengthwise, normal, binormal };
+  }
+  const mapHourRadius = 4.5;
+  function mapHourPoint(date, offset, radius = mapHourRadius, phase = mapTurn * ((offset * 2) % 1)) {
+    const { point, normal, binormal } = mapFrame(date, offset);
+    return point.map((value, axis) => value + radius * (Math.cos(phase) * normal[axis] + Math.sin(phase) * binormal[axis]));
   }
   // Orthographic camera: all geometry is defined in world coordinates before projection.
   function mapCamera(camera, center, width, height, scale) {
@@ -1483,11 +1501,20 @@ try {
       const start = level === "Year" ? first : monthStart, end = level === "Year" ? yearEnd : monthEnd;
       if (!loadedDays.has(start) || !loadedDays.has(end)) toolbar.appendChild(button(`Load ${level.toLowerCase()}`, () => setRange(start, end)));
     }
-    const camera = level === "Day" ? selection.dayCamera : selection.camera;
+    const clockLayout = level === "Day" && selection.dayLayout === "Clock";
+    if (level === "Day") {
+      const layouts = toolbar.createDiv({ cls: "sb-segments", attr: { role: "group", "aria-label": "Day layout" } });
+      for (const name of ["Clock", "Helix"]) {
+        const control = layouts.appendChild(button(name, () => { selection.dayLayout = name; redraw(); }));
+        control.setAttribute("aria-pressed", String(selection.dayLayout === name));
+      }
+    }
+    const camera = level === "Day" ? (clockLayout ? selection.clockCamera : selection.dayCamera) : selection.camera;
+    const initialCamera = level === "Day" ? (clockLayout ? { azimuth: 0, tilt: 0 } : { azimuth: 25, tilt: 55 }) : { azimuth: 0, tilt: 50 };
     const cameraControls = host.createDiv({ cls: "sb-row sb-map-camera" });
     const azimuthInput = cameraControls.createEl("label", { text: "Rotate " }).createEl("input", { type: "range", value: String(camera.azimuth), attr: { min: "0", max: "360", "aria-label": "Map rotation" } });
     const tiltInput = cameraControls.createEl("label", { text: "Tilt " }).createEl("input", { type: "range", value: String(camera.tilt), attr: { min: "0", max: "180", "aria-label": "Map tilt" } });
-    cameraControls.appendChild(button("Reset view", () => { camera.azimuth = 0; camera.tilt = level === "Day" ? 0 : 50; updateCamera(); }));
+    cameraControls.appendChild(button("Reset view", () => { Object.assign(camera, initialCamera); updateCamera(); }));
     const width = 600, height = level === "Day" ? 330 : 540;
     const svg = mapSvg(host, width, height, `Time map ${level.toLowerCase()}`);
     const shapes = [], labels = [], bounds = [];
@@ -1506,17 +1533,13 @@ try {
       labels.push({ node, textNode, leader, point, offset, text, action });
       bounds.push(point);
     }
-    function dayGlyph(day, showLabel) {
-      const frame = mapFrame(day);
+    function dayHelix(day, showLabel) {
+      const frame = mapFrame(day, .5);
       const portions = dayRecords.get(day) || [];
       const mode = portions.filter(item => matching.has(item.record)).sort((a, b) => (b.end - b.start) - (a.end - a.start))[0];
       const color = mode ? SB.modeColor(modes, mode.record.tags, mode.record.category) : "var(--text-muted)";
-      const loops = [-1, 1].map(side => Array.from({ length: 17 }, (_, index) => {
-        const angle = mapTurn * index / 16;
-        const u = side * 2.5 * (1 - Math.cos(angle)), v = 2.5 * Math.sin(angle);
-        return frame.point.map((value, axis) => value + u * frame.horizontal[axis] + v * frame.vertical[axis]);
-      }));
-      const node = path(loops, { fill: "none", stroke: color, "stroke-width": day === date ? 2 : 1.2, class: `sb-map-select${day === date ? " sb-map-active" : ""}${!loadedDays.has(day) || portions.length && !mode ? " sb-map-dim" : ""}` }, () => chooseDay(day), day, day === date);
+      const points = Array.from({ length: 49 }, (_, index) => mapHourPoint(day, index / 48));
+      const node = path([points], { fill: "none", stroke: color, "stroke-width": day === date ? 2 : 1.2, class: `sb-map-select${day === date ? " sb-map-active" : ""}${!loadedDays.has(day) || portions.length && !mode ? " sb-map-dim" : ""}` }, () => chooseDay(day), day, day === date);
       node.setAttribute("tabindex", day === date ? "0" : "-1");
       if (showLabel) label(frame.point, String(Number(day.slice(-2))), () => chooseDay(day), `Day ${day}`, -11);
     }
@@ -1524,6 +1547,14 @@ try {
       for (let index = 0; index < count; index++) {
         const points = Array.from({ length: 7 }, (_, sample) => mapFrame(start, index + sample / 6).point);
         path([points], { class: "sb-map-guide", "stroke-width": 1.2 });
+      }
+    }
+    // Constant clock phases run lengthwise along the weekly coil, intersecting each 12-hour turn.
+    function hourGuides(start, count, transform = point => point) {
+      for (let hour = 0; hour < 12; hour += 3) {
+        const phase = mapTurn * hour / 12;
+        const points = Array.from({ length: count * 12 + 1 }, (_, index) => transform(mapHourPoint(start, index / 12, mapHourRadius, phase)));
+        path([points], { class: "sb-map-guide sb-map-hour-guide", "stroke-width": .8, "stroke-dasharray": "2 3", "pointer-events": "none" });
       }
     }
     if (level === "Years") {
@@ -1546,7 +1577,8 @@ try {
       const end = level === "Year" ? following : nextMonth(monthStart);
       const count = mapDayNumber(end) - mapDayNumber(start);
       coil(start, count);
-      for (let index = 0; index < count; index++) dayGlyph(addAnalysisDays(start, index), level === "Month");
+      if (level === "Month") hourGuides(start, count);
+      for (let index = 0; index < count; index++) dayHelix(addAnalysisDays(start, index), level === "Month");
       if (level === "Year") {
         const length = mapDayNumber(following) - mapDayNumber(first);
         for (let month = first; month < following; month = nextMonth(month)) {
@@ -1557,15 +1589,27 @@ try {
         }
       }
     } else {
-      // The enlarged clock is the local plane of the selected day glyph; the camera starts face-on.
-      const clockPoint = (half, minute, radius) => {
+      // Rotate the selected daily section into a local coordinate frame so both turns are visible.
+      const frame = mapFrame(date, .5);
+      const local = point => {
+        const delta = point.map((value, axis) => value - frame.point[axis]);
+        return [frame.lengthwise, frame.normal, frame.binormal].map(direction => delta.reduce((sum, value, axis) => sum + value * direction[axis], 0));
+      };
+      const clockRadius = clockLayout ? 2.5 : mapHourRadius;
+      const clockPoint = clockLayout ? (half, minute, radius) => {
         const angle = mapTurn * minute / 720 - Math.PI / 2;
         return [(half ? 2.5 : -2.5) + radius * Math.cos(angle), radius * Math.sin(angle), 0];
-      };
+      } : (half, minute, radius) => local(mapHourPoint(date, (half * 720 + minute) / 1440, radius));
+      if (!clockLayout) {
+        path([Array.from({ length: 49 }, (_, index) => local(mapFrame(date, index / 48).point))], { class: "sb-map-guide", "stroke-width": 1 });
+        hourGuides(date, 1, local);
+      }
       for (let half = 0; half < 2; half++) {
-        path([Array.from({ length: 97 }, (_, index) => clockPoint(half, index * 720 / 96, 2.5))], { class: "sb-map-guide", "stroke-width": 1 });
-        label([half ? 2.5 : -2.5, 0, 0], half ? "PM" : "AM", null, undefined, 5, { style: "font-size:22px" });
-        for (let hour = 0; hour < 12; hour++) label(clockPoint(half, hour * 60, 2.14), String(hour || 12), null, undefined, 4, { style: "font-size:13px" });
+        path([Array.from({ length: 97 }, (_, index) => clockPoint(half, index * 720 / 96, clockRadius))], { class: "sb-map-guide", "stroke-width": 1.5 });
+        const center = clockLayout ? [half ? 2.5 : -2.5, 0, 0] : local(mapFrame(date, (half + .5) / 2).point);
+        label(center, half ? "PM" : "AM", null, undefined, 5, { style: clockLayout ? "font-size:22px" : "font-size:18px" });
+        const labelRadius = clockLayout ? 2.14 : clockRadius + 1.4;
+        for (let hour = 0; hour < 12; hour++) label(clockPoint(half, hour * 60, labelRadius), String(hour || 12), null, undefined, 4, { style: "font-size:12px" });
       }
       const detail = host.createDiv({ cls: "sb-analysis-detail", text: "Select an activity arc to inspect it." });
       const actions = host.createDiv({ cls: "sb-row" });
@@ -1576,7 +1620,7 @@ try {
         let lane = laneEnds.findIndex(value => value <= start);
         if (lane < 0) lane = laneEnds.length;
         laneEnds[lane] = end;
-        const radius = Math.max(.6, 2.5 - lane * .17);
+        const radius = clockLayout ? Math.max(.6, clockRadius - lane * .17) : Math.max(1, clockRadius - lane * .45);
         for (let half = 0; half < 2; half++) {
           const a = Math.max(0, start - half * 720), b = Math.min(720, end - half * 720);
           if (b <= a) continue;
