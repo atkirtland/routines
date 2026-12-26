@@ -161,10 +161,10 @@ Linked tasks show **Confirmed**, **Conflict**, or **Unconfirmed** according to t
 
 ## Saved state
 
-Both `.md` configs set `cacheDir` to a `cache` folder beside the runners. To use another vault folder, set:
+Both `.md` configs set `cacheDir` to `cache/routines` at the vault root. Edit this vault-relative path in both configs to use another folder.
 
 ```js
-cacheDir: "private/runner-cache",
+cacheDir: "cache/routines",
 ```
 
 Folders are created automatically. Move existing state files to the new folder before reloading both runners to keep your sessions. **Purge cache** resets the selected routine's saved state.

@@ -7,7 +7,7 @@ created: 2026-09-27
 
 ```dataviewjs
 const config = {
-  cacheDir: `${dv.current().file.folder}/cache`, // Vault-relative; may be elsewhere in the vault.
+  cacheDir: "cache/routines", // Vault-relative; may be elsewhere in the vault.
   analysisIncludeOpenBlocks: false, // Include elapsed time for open blocks in the mode summary.
   registry: {
     version: 1,
