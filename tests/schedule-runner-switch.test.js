@@ -6,7 +6,7 @@ require('../routine-runner.js');
 const E = require('../routine-runner-embed.js');
 class Element {
   constructor(tag, options = {}) { this.tag = tag; this.children = []; this.events = {}; this.style = { setProperty(name, value) { this[name] = value; } }; Object.assign(this, options, options.attr || {}); }
-  appendChild(child) { child.parent = this; child.parentNode = this; this.children.push(child); return child; }
+  appendChild(child) { if (child.parentNode) child.parentNode.children = child.parentNode.children.filter(node => node !== child); child.parent = this; child.parentNode = this; this.children.push(child); return child; }
   createEl(tag, options) { return this.appendChild(new Element(tag, options)); }
   createDiv(options) { return this.createEl('div', options); }
   createSpan(options) { return this.createEl('span', options); }
@@ -82,7 +82,7 @@ async function setup(running = false, note = initial, extraFiles = [], sessions 
         { utc: (value = '2026-09-29') => ({ format: () => value, isValid: () => true }) }),
       Notice: class { constructor(message) { notices.push(message); } }, config: { registry: { version: 1, projects: {} }, ...configOverrides } },
     ScheduleRunner: S, RoutineRunner: require('../routine-runner.js'), RoutineRunnerEmbed: { ...E, model: E.model, createRunState: E.createRunState, renderPurgeCacheButton() {}, renderSession(_host, options) { routineOptions.push(options); return { dispose() {} }; }, installStyles() {}, serializeSession: x => x, deserializeSession: x => x, runningSession: x => !!x?.running },
-    document: { body, createElement: tag => new Element(tag) }, window, Date: clock, setTimeout, clearTimeout,
+    document: { body, createElement: tag => new Element(tag), createElementNS: (_, tag) => new Element(tag) }, window, Date: clock, setTimeout, clearTimeout,
   });
   await run();
   const tick = () => [...timers.values()].forEach(({ callback }) => callback());
@@ -308,6 +308,49 @@ async function setup(running = false, note = initial, extraFiles = [], sessions 
   assert.equal(findAll(recordsTable(), e => e.cls === 'sb-log-row').length, 2, 'The same filter hides non-matching log rows');
   await byLabel(analysis.root, 'Calendar').onclick();
   byLabel(analysis.root, 'Calendar').onkeydown({ key: 'ArrowLeft', preventDefault() {} });
+  assert.equal(byLabel(analysis.root, 'Map')['aria-selected'], 'true');
+  const mapView = find(analysisPanel(), e => e['aria-label'] === 'Map' && e.role === 'tabpanel');
+  const yearlyMap = find(mapView, e => e['aria-label'] === 'Time map year');
+  assert.equal(findAll(mapView, e => e.tag === 'svg').length, 1, 'All levels share a single diagram');
+  assert.equal(findAll(yearlyMap, e => e.tag === 'g' && /2026$/.test(e['aria-label'] || '')).length, 12, 'Year view labels its months');
+  assert.equal(findAll(yearlyMap, e => e.tag === 'path' && /^2026-\d{2}-\d{2}$/.test(e['aria-label'] || '')).length, 365);
+  const dayPoint = find(yearlyMap, e => e['aria-label'] === '2026-09-29');
+  const originalProjection = dayPoint.d;
+  const rotation = find(mapView, e => e['aria-label'] === 'Map rotation');
+  rotation.value = '90'; rotation.oninput();
+  assert.notEqual(dayPoint.d, originalProjection, 'Rotating the real 3D coordinates changes the projected day loops');
+  const rotatedProjection = dayPoint.d;
+  const tilt = find(mapView, e => e['aria-label'] === 'Map tilt');
+  tilt.value = '90'; tilt.oninput();
+  assert.notEqual(dayPoint.d, rotatedProjection, 'Tilting exposes the axial depth of the weekly coil');
+  yearlyMap.events.pointerdown({ button: 0, pointerId: 1, clientX: 10, clientY: 10 });
+  yearlyMap.events.pointermove({ pointerId: 1, clientX: 60, clientY: 20 });
+  yearlyMap.events.pointerup({ pointerId: 1 });
+  assert.equal(rotation.value, '120');
+  assert.equal(tilt.value, '84');
+  byLabel(mapView, 'Reset view').onclick();
+  assert.equal(dayPoint.d, originalProjection, 'Reset restores the initial camera without changing the selected day');
+  byLabel(mapView, 'Years').onclick();
+  const lifetimeMap = find(mapView, e => e['aria-label'] === 'Time map years');
+  assert.equal(findAll(lifetimeMap, e => e.tag === 'g' && /^20\d{2}$/.test(e['aria-label'] || '')).length, 10);
+  find(lifetimeMap, e => e['aria-label'] === '2026').onclick();
+  const monthLabel = find(mapView, e => e['aria-label'] === 'September 2026');
+  monthLabel.onclick();
+  const monthMap = find(mapView, e => e['aria-label'] === 'Time map month');
+  assert.equal(findAll(monthMap, e => e.tag === 'g' && /^Day 2026-09-/.test(e['aria-label'] || '')).length, 30, 'Month view labels every day');
+  assert.equal(findAll(mapView, e => e.tag === 'svg').length, 1);
+  find(monthMap, e => e['aria-label'] === 'Day 2026-09-29').onclick();
+  const dayMap = find(mapView, e => e['aria-label'] === 'Time map day');
+  assert.equal(findAll(dayMap, e => e.tag === 'text' && /^\d+$/.test(e.textContent || '')).length, 24, 'Day view labels both clock faces');
+  assert.equal(findAll(mapView, e => e.tag === 'svg').length, 1);
+  const overnightArc = find(dayMap, e => e.tag === 'path' && e['aria-label']?.includes('Updated overnight'));
+  assert(overnightArc, 'An activity crossing UTC midnight is shown on the following day clock');
+  overnightArc.onclick();
+  assert(byLabel(mapView, 'Edit block'));
+  assert(overnightArc['class'].includes('sb-map-select'));
+  byLabel(mapView, 'Close').onclick();
+  assert(!byLabel(mapView, 'Edit block'));
+  await byLabel(analysis.root, 'Log').onclick();
   assert.equal(byLabel(analysis.root, 'Log')['aria-selected'], 'true');
   const withOpen = await setup(false, analysisNote, [['config/time/modes.json', modeConfig], [historyPath, history]], null, FixtureDate, { analysisIncludeOpenBlocks: true });
   await byLabel(withOpen.root, 'Log').onclick();
