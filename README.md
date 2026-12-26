@@ -4,11 +4,21 @@ Obsidian tools for stepping through task lists and tracking time blocks in Daily
 
 ## Setup
 
-1. Copy the `.md` and `.js` files into one folder in your vault.
+1. Copy the top-level `.md` and `.js` files and the `schedule/`, `routine/`, and `shared/` directories into one folder in your vault. Keep their relative paths intact.
 2. Enable Dataview's JavaScript queries. For Schedule Runner, enable Daily Notes and set its folder and date format.
 3. Open `routine-runner.md` or `schedule-runner.md` in Reading view.
 
 The Tasks plugin is optional; the runners use it for completion, recurrence, and custom statuses when available. Both runners edit your notes directly.
+
+## Code structure
+
+- `schedule-runner-ui.js` and `routine-runner-ui.js` mount and coordinate the two Dataview views.
+- `schedule/` contains the schedule registry, block parsing and editing, mode analysis, timeline, time map, and scheduled routine integration.
+- `routine/` contains the reusable task selection, task editing, session and run views, plus standalone cache persistence.
+- `shared/` contains the vault module loader, cache path utilities, and notifications. Stylesheets live alongside their runner modules.
+- `schedule-runner.js`, `routine-runner.js`, and `routine-runner-embed.js` provide the core and reusable component APIs. The Node tests use these entry points directly.
+
+The runners load modules from the vault without a build step. Run the regression suite from the repository directory with `node --test tests/*.test.js`.
 
 ## Run a task list
 

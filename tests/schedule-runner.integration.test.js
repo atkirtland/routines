@@ -47,8 +47,18 @@ const scheduleSource = compileDataview("schedule-runner.md");
 assert.match(scheduleSource, /schedule-runner-ui\.js/);
 assert(!scheduleSource.includes("function render("), "Schedule Runner UI leaked into its Markdown entry point");
 new Function(fs.readFileSync(path.join(root, "schedule-runner-ui.js"), "utf8"));
-const scheduleUi = fs.readFileSync(path.join(root, "schedule-runner-ui.js"), "utf8");
-const sharedRoutineUi = fs.readFileSync(path.join(root, "routine-runner-embed.js"), "utf8");
+const scheduleUi = ["schedule-runner-ui.js", ...fs.readdirSync(path.join(root, "schedule")).filter(name => name.endsWith(".js")).map(name => `schedule/${name}`)]
+  .map(filename => {
+    const source = fs.readFileSync(path.join(root, filename), "utf8");
+    new Function(source);
+    return source;
+  }).join("\n");
+const sharedRoutineUi = ["routine-runner-embed.js", ...fs.readdirSync(path.join(root, "routine")).filter(name => name.endsWith(".js")).map(name => `routine/${name}`)]
+  .map(filename => {
+    const source = fs.readFileSync(path.join(root, filename), "utf8");
+    new Function(source);
+    return source;
+  }).join("\n");
 assert.match(scheduleUi, /schedule-runner\.js/);
 assert.match(scheduleUi, /routine-runner-embed\.js/);
 assert.match(scheduleUi, /renderRunner/);
@@ -63,7 +73,7 @@ assert.match(sharedRoutineUi, /state\.sessions = \{\}/, "Starting a new selected
 assert.match(sharedRoutineUi, /summaryActionLabel/, "The shared summary must expose its host-provided action");
 assert.match(sharedRoutineUi, /function renderPurgeCacheButton/, "Both hosts must share the purge-cache control");
 assert.match(scheduleUi, /delete embeddedRuns\.states\[sessionKey\]/, "Scheduled purge must clear only the corresponding block session");
-assert.match(scheduleUi, /file \|\| app\.vault\.getAbstractFileByPath\(dailyPath\)/, "Current-note task links must resolve against the Daily Note");
+assert.match(scheduleUi, /viewState\.file \|\| app\.vault\.getAbstractFileByPath\(viewState\.dailyPath\)/, "Current-note task links must resolve against the Daily Note");
 assert.doesNotMatch(scheduleUi, /text: "Begin tasks"/, "Scheduled tasks must show selection without an intermediate launcher");
 assert.match(scheduleUi, /screen: "select"/, "A new scheduled task session must open on the shared selection screen");
 assert.match(scheduleUi, /selectionCollapsible: true/, "Scheduled task selection must opt into the collapsible task tree");
@@ -99,10 +109,22 @@ assert.match(routineUi, /🏁/u);
 const routineCore = fs.readFileSync(path.join(root, "routine-runner.js"), "utf8");
 assert.match(routineCore, /⏱️/u);
 
-// The browser build installs only its namespaced API when evaluated fresh.
-const browser = { globalThis: {} };
-browser.globalThis = browser;
-vm.runInNewContext(fs.readFileSync(path.join(root, "schedule-runner.js"), "utf8"), browser);
-assert(browser.ScheduleRunner);
-
-console.log("schedule-runner integration harness: all tests passed");
+// Exercise the actual browser module loader without Node's require or module.
+(async () => {
+  const browser = {};
+  const read = async name => fs.readFileSync(path.join(root, name), "utf8");
+  const loader = vm.runInNewContext(await read("shared/loader.js"), browser)(read);
+  const loadCore = await loader.load("schedule-runner.js");
+  const browserCore = await loadCore(loader);
+  assert.equal(browser.ScheduleRunner, browserCore);
+  assert.deepEqual(Object.keys(browserCore).sort(), Object.keys(S).sort());
+  assert.equal(browserCore.planIntervals("## Plan\n- 0900-1000 Work ^p-work")[0].end, 600);
+  vm.runInNewContext(await read("routine-runner.js"), browser);
+  const loadEmbed = await loader.load("routine-runner-embed.js");
+  const embed = await loadEmbed(loader);
+  const nodeEmbed = require("../routine-runner-embed.js");
+  assert.equal(browser.RoutineRunnerEmbed, embed);
+  assert.deepEqual(Object.keys(embed).sort(), Object.keys(nodeEmbed).sort());
+  assert.equal(embed.cachePath("cache/routines", "", "state.yaml"), "cache/routines/state.yaml");
+  console.log("schedule-runner integration harness: all tests passed");
+})().catch(error => { console.error(error); process.exitCode = 1; });

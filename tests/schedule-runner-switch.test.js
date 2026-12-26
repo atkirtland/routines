@@ -1,5 +1,6 @@
 const assert = require('assert');
 const fs = require('fs');
+const path = require('path');
 const vm = require('vm');
 const S = require('../schedule-runner.js');
 require('../routine-runner.js');
@@ -53,11 +54,12 @@ async function setup(running = false, note = initial, extraFiles = [], sessions 
   if (sessions) files.set('Runner/cache/schedule-runner-state.yaml', JSON.stringify({ 'schedule-runner-state-version': 2, sessions }));
   const root = new Element('root'), body = new Element('body'), notices = [], routineOptions = [], reads = [], confirmations = [], opened = [];
   const versions = new Map();
+  const readModule = name => fs.readFileSync(path.join(__dirname, '..', name.slice('Runner/'.length)), 'utf8');
   const app = { workspace: { getLeaf: kind => ({ openFile: async (file, options) => opened.push({ kind, path: file.path, options }) }) }, metadataCache: { getFileCache: () => ({}), getFirstLinkpathDest: path => files.has(path) ? { path } : null }, internalPlugins: { plugins: {} }, vault: {
     getMarkdownFiles: () => [...files.keys()].filter(path => path.endsWith('.md')).map(path => ({ path })),
     getAbstractFileByPath: path => files.has(path) ? { path, stat: { mtime: versions.get(path) ?? 0 } } : null,
     read: async file => { reads.push(file.path); return files.get(file.path); }, modify: async (file, text) => { files.set(file.path, text); versions.set(file.path, (versions.get(file.path) ?? 0) + 1); },
-    create: async (path, text) => { files.set(path, text); return { path }; }, adapter: { exists: async path => files.has(path), read: async path => files.get(path) || '' },
+    create: async (path, text) => { files.set(path, text); return { path }; }, adapter: { exists: async path => files.has(path), stat: async path => versions.has(path) ? { mtime: versions.get(path) } : null, read: async path => path === 'Runner/schedule-runner.js' ? '(() => globalThis.ScheduleRunner)' : path === 'Runner/routine-runner-embed.js' ? '(() => globalThis.RoutineRunnerEmbed)' : (path.startsWith('Runner/schedule/') || path === 'Runner/shared/loader.js') ? readModule(path) : files.get(path) || '' },
   } };
   const observers = new Map(), timers = new Map();
   let nextTimer = 0;
@@ -86,10 +88,25 @@ async function setup(running = false, note = initial, extraFiles = [], sessions 
   });
   await run();
   const tick = () => [...timers.values()].forEach(({ callback }) => callback());
-  return { root, body, files, notices, routineOptions, reads, resize, timers, tick, confirmations, opened, window,
+  return { root, body, files, versions, notices, routineOptions, reads, resize, timers, tick, confirmations, opened, window,
     rerun: async () => { root.empty(); await run(); } };
 }
 (async () => {
+  const moduleReload = await setup(false, initial, [
+    ['Runner/schedule/timeline.js', ''],
+  ]);
+  const firstMount = moduleReload.root.scheduleRunnerMount;
+  assert(await firstMount.current());
+  await moduleReload.rerun();
+  assert.equal(moduleReload.root.scheduleRunnerMount, firstMount, 'Unchanged module dependencies reuse the mounted view');
+  moduleReload.versions.set('Runner/schedule/timeline.js', 1);
+  assert(!await firstMount.current(), 'A changed timeline module invalidates the mount');
+  await moduleReload.rerun();
+  assert.notEqual(moduleReload.root.scheduleRunnerMount, firstMount);
+  const secondMount = moduleReload.root.scheduleRunnerMount;
+  moduleReload.versions.set('Runner/schedule/styles.css', 1);
+  assert(!await secondMount.current(), 'An unindexed stylesheet change invalidates the mount');
+
   // Both hosts use this picker: Today must resolve configured daily-note paths
   // without searching or reading unrelated notes.
   const pickerHost = new Element('div'), pickerNotices = [], dailySelections = [];

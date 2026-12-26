@@ -38,7 +38,7 @@ const app = {
       files.set(path, text); return { path };
     },
     modify: async (file, text) => files.set(file.path, text),
-    adapter: { read: async () => "" },
+    adapter: { read: async name => name === "Runner/schedule-runner.js" ? "(() => globalThis.ScheduleRunner)" : name === "Runner/routine-runner-embed.js" ? "(() => globalThis.RoutineRunnerEmbed)" : (name.startsWith("Runner/schedule/") || name === "Runner/shared/loader.js") ? fs.readFileSync(path.join(__dirname, "..", name.slice("Runner/".length)), "utf8") : "" },
   },
 };
 async function load(cacheDir) {

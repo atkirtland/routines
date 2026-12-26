@@ -1,0 +1,17 @@
+.rr-root { font-size: var(--font-text-size); }
+.rr-header { display:flex; align-items:center; justify-content:space-between; gap:0.75em; margin-bottom:0.5em; }
+.rr-link { cursor:pointer; font-size:0.85em; color:var(--text-muted); }
+.rr-link:hover { color:var(--text-normal); }
+.rr-input { width:100%; box-sizing:border-box; padding:6px 10px; border-radius:6px; border:1px solid var(--background-modifier-border); background:var(--background-primary); color:var(--text-normal); margin-bottom:0.5em; }
+.rr-toggle-row { display:flex; align-items:center; gap:0.5em; margin-bottom:0.75em; color:var(--text-muted); font-size:0.9em; }
+.rr-toggle-row label { cursor:pointer; }
+.rr-pick-list { max-height:300px; overflow-y:auto; border:1px solid var(--background-modifier-border); border-radius:6px; margin-bottom:0.75em; }
+.rr-pick-item { display:flex; justify-content:space-between; gap:1em; padding:6px 10px; cursor:pointer; }
+.rr-pick-item:hover { background:var(--background-modifier-hover); }
+.rr-pick-item-active { background:var(--background-modifier-hover); font-weight:600; }
+.rr-section-list { max-height:180px; }
+.rr-section-label { margin-inline-start:calc(var(--rr-section-depth, 0) * 0.625em); }
+.rr-pick-path { color:var(--text-faint); font-size:0.8em; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.rr-empty { color:var(--text-muted); padding:8px 0; }
+.rr-error { color:var(--color-red, #e5534b); padding:8px 10px; margin-bottom:0.75em; border:1px solid var(--color-red, #e5534b); border-radius:6px; }
+.rr-diagnostic { color:var(--text-muted); padding:6px 10px; margin-bottom:0.75em; border-left:3px solid var(--text-faint); font-size:0.85em; }

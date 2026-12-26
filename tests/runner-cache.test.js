@@ -1,5 +1,6 @@
 const assert = require("assert");
 const E = require("../routine-runner-embed.js");
+const createCache = require("../routine/standalone-cache.js");
 
 for (const name of ["routine-runner-state.yaml", "schedule-runner-state.yaml"]) {
   assert.equal(E.cachePath(undefined, "Runner", name), `Runner/cache/${name}`);
@@ -31,5 +32,28 @@ for (const name of ["routine-runner-state.yaml", "schedule-runner-state.yaml"]) 
   await E.ensureCacheFolder(app, "synced/cache/schedule-runner-state.yaml");
   app.vault.createFolder = async () => { throw new Error("Permission denied"); };
   await assert.rejects(E.ensureCacheFolder(app, "blocked/state.yaml"), /Permission denied/);
-  console.log("runner cache paths and folder creation: all tests passed");
+  const cacheName = "routine-runner-state.yaml";
+  const state = { sessionLedger: [], runTasks: [], cacheWritable: true };
+  const coordinator = { actionTail: Promise.resolve(), saveTail: Promise.resolve(), diagnostics: [] };
+  let cacheText = null;
+  const cache = createCache({
+    CACHE_NAME: cacheName, CACHE_PATH: cacheName, CACHE_VERSION: 1, RRE: E,
+    state, coordinator, isCurrentView: () => true, render() {},
+    app: { vault: {
+      getAbstractFileByPath: path => cacheText === null ? null : { path },
+      read: async () => cacheText,
+      create: async (_path, text) => { cacheText = text; },
+      modify: async (_file, text) => { cacheText = text; },
+    } },
+  });
+  await cache.initializeFromCache();
+  assert.deepEqual(JSON.parse(cacheText), { "routine-runner-state-version": 1, routine: null, sessions: [] });
+  await cache.initializeFromCache();
+  assert.equal(state.cacheWritable, true);
+  cacheText = '{"routine-runner-state-version": 999}';
+  await cache.initializeFromCache();
+  assert.equal(state.cacheWritable, false);
+  await cache.queueSave();
+  assert.equal(cacheText, '{"routine-runner-state-version": 999}', "An unsupported cache must survive a save attempt");
+  console.log("runner cache paths, folder creation, and standalone persistence: all tests passed");
 })().catch(error => { console.error(error); process.exitCode = 1; });
