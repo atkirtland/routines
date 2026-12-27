@@ -196,7 +196,7 @@ try {
     const row = modal.createDiv({ cls: "sb-row" });
     const finish = value => { if (settled) return; settled = true; resolve(value); modal.close(); modal.remove(); };
     row.appendChild(button("Cancel", () => finish(null))); row.appendChild(button("Save", () => finish(input.value.trim())));
-    input.addEventListener("keydown", event => { if (event.key === "Enter") finish(input.value.trim()); });
+    input.addEventListener("keydown", event => { if (event.key === "Enter") { event.preventDefault(); event.stopPropagation(); finish(input.value.trim()); } });
     modal.addEventListener("cancel", event => { event.preventDefault(); finish(null); });
     document.body.appendChild(modal); modal.showModal(); input.focus(); input.select();
   });
