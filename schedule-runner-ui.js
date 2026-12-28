@@ -346,14 +346,16 @@ try {
   const describeCommand = (command, result) => {
     const at = result.at == null ? "" : clockLabel(SB.clockMinute(result.at));
     const ended = result.ended.map(entry => SB.commandEntryLabel(entry)).join(", ");
-    if (command.op === "log") return `Log ${command.body} ${clockLabel(SB.clockMinute(result.start))}–${clockLabel(SB.clockMinute(result.end))}`;
-    if (command.op === "start") return `Start ${command.body} at ${at}${ended ? ` · ends ${ended}` : ""}`;
+    if (command.op === "open") return `Open ${SB.commandEntryLabel(result.item.entry)} ${rangeLabel(result.item.start, result.item.end)}`;
+    const thenOpen = command.open ? " · then open it" : "";
+    if (command.op === "log") return `Log ${command.body} ${clockLabel(SB.clockMinute(result.start))}–${clockLabel(SB.clockMinute(result.end))}${thenOpen}`;
+    if (command.op === "start") return `Start ${command.body} at ${at}${ended ? ` · ends ${ended}` : ""}${thenOpen}`;
     if (command.op === "delete") return `Delete ${SB.commandEntryLabel(result.item.entry)} ${rangeLabel(result.item.start, result.item.end)}`;
     if (command.op === "edit") return `Save ${result.body ?? SB.commandEntryLabel(result.item.entry)} ${rangeLabel(result.start, result.end)}${ended ? " · ends it" : ""}`;
     return `End ${ended} at ${at}`;
   };
   const rangeLabel = (start, end) => `${clockLabel(SB.clockMinute(start))}–${end == null ? "now" : clockLabel(SB.clockMinute(SB.overnightEnd(start, end)))}`;
-  const COMMAND_HELP = "c create · e edit · d delete · . end · .. end all · u undo";
+  const COMMAND_HELP = "c create · co create+open · o open · e edit · d delete · . end · .. end all · u undo";
   let commandDialog = null;
   async function openCommandLine() {
     if (commandDialog) return commandDialog.input.focus();
@@ -361,7 +363,7 @@ try {
     const modal = document.createElement("dialog");
     modal.className = "sb-command";
     const heading = modal.createDiv({ cls: "sb-muted sb-command-hint" });
-    const input = modal.createEl("input", { type: "text", attr: { placeholder: "c w email @-3 · . end · e edit · d delete · u undo", "aria-label": "Quick command", spellcheck: "false", autocapitalize: "off", autocomplete: "off", enterkeyhint: "go" } });
+    const input = modal.createEl("input", { type: "text", attr: { placeholder: "c w email @-3 · . end · o open · e edit · d delete · u undo", "aria-label": "Quick command", spellcheck: "false", autocapitalize: "off", autocomplete: "off", enterkeyhint: "go" } });
     if (app.isMobile) {
       // Phone keyboards bury "." and "@"; chips insert them without dismissing the keyboard.
       const chips = modal.createDiv({ cls: "sb-row sb-command-chips" });
@@ -371,7 +373,7 @@ try {
       };
       const withTime = (value, time) => `${value.replace(/(?:^|\s)@\S*$/, "").trim()} ${time}`.trimStart();
       const verb = (text, prefix) => chip(text, value => editing ? value : value.startsWith(prefix) ? value : prefix);
-      verb("c New", "c "); verb(". End", ". "); verb("e Edit", "e "); verb("d Del", "d "); verb("u Undo", "u");
+      verb("c New", "c "); verb(". End", ". "); verb("o Open", "o "); verb("e Edit", "e "); verb("d Del", "d "); verb("u Undo", "u");
       for (const minutes of [2, 5, 10, 15, 30]) chip(`@-${minutes}`, value => withTime(value, `@-${minutes}`));
       chip("Now", value => value.replace(/(?:^|\s)@\S*$/, "").trim());
       chips.createEl("button", { text: "Cancel" }).addEventListener("click", () => close());
@@ -400,7 +402,7 @@ try {
         const row = literal ? null : suggestions.rows[selected];
         return row ? { command, open: row, description: `Edit ${row.label}` } : { command, error: "Choose a block to edit" };
       }
-      try { return { command, description: describeCommand(command, context.preview(command)) }; }
+      try { const result = context.preview(command); return { command, result, description: describeCommand(command, result) }; }
       catch (error) { return { command, error: error.message }; }
     };
     const openEdit = row => {
@@ -437,10 +439,10 @@ try {
       list.empty();
       suggestions.rows.forEach((row, index) => {
         const item = list.createEl("li", { cls: "sb-command-row", attr: { role: "option", "aria-selected": String(index === selected) } });
-        item.createSpan({ cls: "sb-command-kind", text: { start: "Start", new: "New", end: "End", endAll: "End", edit: "Edit", delete: "Delete", undo: "Undo" }[row.kind] });
+        item.createSpan({ cls: "sb-command-kind", text: { start: "Start", new: "New", end: "End", endAll: "End", edit: "Edit", open: "Open", delete: "Delete", undo: "Undo" }[row.kind] });
         item.createSpan({ text: row.label });
         if (row.kind === "end") item.createSpan({ cls: "sb-muted", text: `since ${clockLabel(row.start)}` });
-        if (row.kind === "edit" || row.kind === "delete") item.createSpan({ cls: "sb-muted", text: rangeLabel(row.start, row.end) });
+        if (row.kind === "edit" || row.kind === "open" || row.kind === "delete") item.createSpan({ cls: "sb-muted", text: rangeLabel(row.start, row.end) });
         if (row.active) item.createSpan({ cls: "sb-muted", text: "active" });
         // pointerdown keeps the input focused (and a phone keyboard open) while tapping a row.
         item.addEventListener("pointerdown", event => { event.preventDefault(); selected = index; submit(false); });
@@ -461,8 +463,10 @@ try {
       if (planned.open) return openEdit(planned.open);
       busy = true;
       try {
+        const context = viewState.commandContext;
         if (planned.command.op === "undo") await undoLast();
-        else await viewState.commandContext.run(planned.command);
+        else if (planned.command.op === "open") { close(); return await context.open(planned.result.item); }
+        else await context.run(planned.command);
         close();
         new Notice(planned.description);
       } catch (error) {
@@ -490,7 +494,8 @@ try {
         if (row?.kind === "edit") openEdit(row);
         else if (row?.body) {
           const time = input.value.match(/(?:^|\s)(@\S*)$/)?.[1];
-          input.value = time ? `c ${row.body} ${time}` : `c ${row.body} `;
+          const verb = row.open ? "co" : "c";
+          input.value = time ? `${verb} ${row.body} ${time}` : `${verb} ${row.body} `;
           selected = 0; update();
         }
       } else if (event.key === "Enter") submit(event.shiftKey);
@@ -765,8 +770,15 @@ try {
     const recordActual = addition => mutate(current => SB.recordOccurrence(current, addition, categoryOf, nextDay));
     const today = moment().format("YYYY-MM-DD");
     const commandDateOk = viewState.selectedDate === today || addAnalysisDays(viewState.selectedDate, 1) === today;
+    // An active block opens in Block details with its task picker; a finished one opens selected in the Log.
+    const openBlockDetails = item => {
+      if (item.end == null) { viewState.taskPickerKey = item.entry.id; viewState.activeTab = "Block details"; }
+      else { viewState.selectedRecord = { date: viewState.selectedDate, line: item.entry.line }; viewState.activeTab = "Time"; viewState.timeView = "Log"; }
+      viewState.scrollToBlock = item.entry.id;
+      return render();
+    };
     const planCommand = (current, command) => {
-      if (!["log", "edit", "delete"].includes(command?.op) && !commandDateOk) throw new Error("Select today's Daily Note to start or end blocks");
+      if (!["log", "edit", "delete", "open"].includes(command?.op) && !commandDateOk) throw new Error("Select today's Daily Note to start or end blocks");
       const result = SB.applyCommand(current, command, { now: minuteOnDate(viewState.selectedDate), categoryOf, nextDay });
       const blocked = result.ended.find(running);
       if (blocked) throw new Error(`Pause the routine timer for "${SB.commandEntryLabel(blocked)}" first`);
@@ -779,7 +791,19 @@ try {
       canUndo: undoAvailable,
       preview: command => planCommand(text, command),
       // Quick command writes stay undoable (like time edits) until the next change.
-      run: command => applyEdit(current => planCommand(current, command).text, true),
+      run: async command => {
+        let created = null;
+        await applyEdit(current => {
+          const after = planCommand(current, command).text;
+          if (command.open) {
+            const before = new Set(SB.actualIntervals(current, nextDay).map(item => item.entry.id));
+            created = SB.actualIntervals(after, nextDay).find(item => !before.has(item.entry.id));
+          }
+          return after;
+        }, true);
+        if (created) await openBlockDetails(created);
+      },
+      open: openBlockDetails,
     };
     const deleteBlocked = (entry, actual) => active.some(e => (actual ? e.id === entry.id : plannedFor(e)?.id === entry.id) && running(e));
     const deleteBlock = (entry, actual) => {
@@ -872,10 +896,12 @@ try {
     renderTimeline({ panel: calendarPanel, toolbar: calendarTools, text, nextDay, openPicker: minute => openSelector(null, Number.isInteger(minute) ? minute : null), save, recordActual, saveActualRanges, plannedFor, addBlockActions });
     const actualItems = SB.actualIntervals(text, nextDay);
     const attachedRoutineKeys = new Set();
+    let scrollTarget = null;
     if (state.mainChain.length || state.contexts.length) {
       details.createEl("h3", { text: "Active" });
       for (const e of [...state.mainChain, ...state.contexts]) {
         const card = details.createEl("div", { cls: "sb-card sb-active" });
+        if (viewState.scrollToBlock === e.id) scrollTarget = card;
         const evidences = await taskEvidences(e.body);
         const row = card.createEl("div", { cls: "sb-row" });
         onBlockMenu(addBodyLabel(row, e.body, evidences), () => editBlock(e, true));
@@ -976,6 +1002,8 @@ try {
     const startNew = tools.appendChild(button("Start", () => activateChoice({ body: description.value }), !!source && running(source)));
     startNew.setAttribute("aria-label", "Start new block");
     if (scrollToSelector) { scrollToSelector = false; selector.scrollIntoView?.({ block: "nearest", behavior: "smooth" }); }
+    // Set by o / co: bring the opened block's card into view once everything above it has rendered.
+    if (scrollTarget) { viewState.scrollToBlock = null; scrollTarget.scrollIntoView?.({ block: "start", behavior: "smooth" }); }
     await loadTime();
   }
   await writeEmbeddedState(embeddedStateSnapshot());

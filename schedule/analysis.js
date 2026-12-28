@@ -163,6 +163,8 @@ export default function ({
           row.createEl("td", { text: value });
       }
       if (!ordered.length) logContent.createDiv({ cls: "sb-muted", text: "No matching activities." });
+      // Set by the o / co quick commands: show the opened block's actions.
+      if (chosen && viewState.scrollToBlock) { viewState.scrollToBlock = null; actionHost.scrollIntoView?.({ block: "start", behavior: "smooth" }); }
       content.createEl("h3", { text: "Summary" });
       const summary = analysisTable(content, ["Mode", "Count", "Total time"]);
       for (const total of SB.summarizeModes(modes, reportRecords)) {

@@ -87,15 +87,17 @@ On mobile, tap the round **›** button that stays at the bottom-right of the vi
 | `c w email @-3` | Start 3 minutes ago (`@-1h30` also works). |
 | `c w email @1405` | Start at 14:05 UTC. After midnight on the previous day's note, `@0030` means 24:30. |
 | `c x reddit @1405-1420` | Log a completed interval without touching active blocks. |
+| `co w email` | Create, then open the new block's details, for example to choose its tasks. Takes the same times as `c`. |
 | `.` | List active blocks; Enter ends the highlighted one. Type `. dish` to filter. |
 | `. @-2` | End the highlighted block 2 minutes ago. |
 | `.. @-2` | End every active block 2 minutes ago. |
 | `e dish` | List the note's Actual blocks (active first); Enter opens the highlighted one as `p dishes @0900-0930`. Change the text or times and press Enter to save, or Esc to go back. Giving an active block an end time ends it. |
 | `e dish @-3` | Move the matching block's start to 3 minutes ago without opening it. |
+| `o dish` | Open the highlighted block. An active block opens in **Block details** with **Choose tasks** showing. A finished block opens selected in the Log. |
 | `d dish` | Delete the highlighted block. |
 | `u` | Undo the last change, the same as the **↶** button. |
 
-Every command starts with a letter (`c`, `e`, `d`, `u`) or `.`. Edit and delete work on any day's note; creating and ending need today's or yesterday's. Undo after a quick command doesn't expire until the next change.
+Every command starts with a letter (`c`, `co`, `o`, `e`, `d`, `u`) or `.`. Open, edit and delete work on any day's note; creating and ending need today's or yesterday's. Undo after a quick command doesn't expire until the next change.
 
 Suggestions list your recent Actual activities from the last three weeks, ranked by frequency with recent use weighted more heavily. The line above them previews exactly what Enter will do. Enter runs the highlighted suggestion, Tab copies it into the input, and Shift+Enter runs the text exactly as typed. Commands that would end or switch a block whose routine timer is running are refused. 
 Use `HHMM- z` in both Plan and Actual for sleep at the end of a day.

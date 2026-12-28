@@ -7,7 +7,9 @@
  *   .                    end the only active block
  *   . dish               end the active block matching "dish"
  *   .. @-2               end every active block 2 minutes ago
+ *   co w email           create, then open the new block's details
  *   e dish               edit a block (the UI opens it for editing)
+ *   o dish               open a block's details (handled by the UI)
  *   e dish @-3           move the matching block's start
  *   d dish               delete a block
  *   u                    undo the last quick command (handled by the UI)
@@ -47,23 +49,27 @@ export default function (dependencies) {
     if (/\^|\[\[|\]\]/.test(body)) throw new Error("Commands can't contain [[links]] or ^");
     return body.replace(/\s+/g, " ");
   }
-  const VERBS = "c create · e edit · d delete · . end · .. end all · u undo";
-  const verbOf = text => text.startsWith(".") ? "." : (text.match(/^([a-z])(?:\s|$)/)?.[1] ?? null);
+  const VERBS = "c create · co create+open · o open · e edit · d delete · . end · .. end all · u undo";
+  const verbOf = text => text.startsWith(".") ? "." : (text.match(/^(co|[a-z])(?:\s|$)/)?.[1] ?? null);
   function parseCommand(input) {
     if (!String(input ?? "").trim()) return null;
     const { rest: full, time } = splitTime(input);
     const verb = verbOf(full);
-    let rest = verb === "." ? full : full.slice(1).trim();
+    let rest = verb === "." ? full : full.slice(verb?.length ?? 1).trim();
     if (verb === "u") {
       if (rest || time) throw new Error("Use u alone to undo");
       return { op: "undo" };
+    }
+    if (verb === "o") {
+      if (time) throw new Error("Open doesn't take a time");
+      return { op: "open", match: rest };
     }
     if (verb === "e" || verb === "d") {
       if (verb === "d" && time) throw new Error("Delete doesn't take a time");
       if (time?.kind === "range") throw new Error("Open the block with e, then type its new range");
       return verb === "e" ? { op: "edit", match: rest, time, body: null } : { op: "delete", match: rest };
     }
-    if (verb !== "." && verb !== "c") throw new Error(`Start with a command: ${VERBS}`);
+    if (verb !== "." && verb !== "c" && verb !== "co") throw new Error(`Start with a command: ${VERBS}`);
     if (verb === ".") {
       if (time?.kind === "range") throw new Error("Use a single time when ending blocks");
       if (rest.startsWith("..")) {
@@ -72,7 +78,8 @@ export default function (dependencies) {
       }
       return { op: "end", match: rest.slice(1).trim(), time };
     }
-    return { op: time?.kind === "range" ? "log" : "start", body: checkBody(rest), time };
+    const command = { op: time?.kind === "range" ? "log" : "start", body: checkBody(rest), time };
+    return verb === "co" ? { ...command, open: true } : command;
   }
   // The text of an opened block in the edit view: "tags comment @start[-end]".
   function editBuffer(item) {
@@ -112,13 +119,14 @@ export default function (dependencies) {
     if (!Number.isInteger(now)) throw new Error("No current time for this note");
     if (!command) throw new Error(VERBS);
     if (command.op === "undo") throw new Error("Undo is handled by the Schedule Runner");
-    if (command.op === "edit" || command.op === "delete") {
+    if (command.op === "edit" || command.op === "delete" || command.op === "open") {
       const blocks = actualIntervals(text, nextDay);
       const matches = command.id ? blocks.filter(item => item.entry.id === command.id)
         : blocks.filter(item => matchesQuery(commandEntryLabel(item.entry), command.match));
       if (!matches.length) throw new Error(command.id ? "This block no longer exists" : `No block matches "${command.match}"`);
       if (matches.length > 1) throw new Error(`${matches.length} blocks match; choose one`);
       const item = matches[0];
+      if (command.op === "open") return { text, ended: [], item };
       if (command.op === "delete") {
         return { text: deleteBlock(text, item.entry.id, true), ended: item.end == null ? [item.entry] : [], item };
       }
@@ -220,16 +228,16 @@ export default function (dependencies) {
     const raw = String(input ?? "").trim(), withoutTime = raw.replace(SUFFIX_RE, "").trim();
     const verb = verbOf(withoutTime);
     if (!raw) return { command, error, rows: [] };
-    if (raw === "c") error = null; // Nothing typed yet; offer recent activities.
+    if (raw === "c" || raw === "co") error = null; // Nothing typed yet; offer recent activities.
     if (verb === "u") return { command, error, rows: undo ? [{ kind: "undo", label: undo }] : [] };
-    if (verb === "e" || verb === "d") {
+    if (verb === "e" || verb === "d" || verb === "o") {
       const query = withoutTime.slice(1).trim();
       const rows = blocks.filter(item => matchesQuery(commandEntryLabel(item.entry), query))
         .sort((a, b) => (a.end != null) - (b.end != null) || b.start - a.start).slice(0, limit)
-        .map(item => ({ kind: verb === "e" ? "edit" : "delete", id: item.entry.id, label: commandEntryLabel(item.entry), start: item.start, end: item.end }));
+        .map(item => ({ kind: { e: "edit", d: "delete", o: "open" }[verb], id: item.entry.id, label: commandEntryLabel(item.entry), start: item.start, end: item.end }));
       return { command, error, rows };
     }
-    if (verb !== "." && verb !== "c") return { command, error, rows: [] };
+    if (verb !== "." && verb !== "c" && verb !== "co") return { command, error, rows: [] };
     if (raw.startsWith("..")) {
       return { command, error, rows: active.length ? [{ kind: "endAll", label: `All ${active.length} active block${active.length === 1 ? "" : "s"}` }] : [] };
     }
@@ -239,7 +247,7 @@ export default function (dependencies) {
         .map(entry => ({ kind: "end", id: entry.id, label: commandEntryLabel(entry), start: entry.start }));
       return { command, error, rows };
     }
-    const body = withoutTime.slice(1).trim().replace(/\s+/g, " "), query = body.toLowerCase(), firstWord = query.split(" ")[0];
+    const body = withoutTime.slice(verb.length).trim().replace(/\s+/g, " "), query = body.toLowerCase(), firstWord = query.split(" ")[0];
     const activeLabels = new Set(active.map(commandEntryLabel));
     const rows = recent.filter(item => matchesQuery(item.body, body)).map(item => {
       const lower = item.body.toLowerCase();
@@ -247,6 +255,7 @@ export default function (dependencies) {
       return { kind: "start", body: item.body, label: item.body, active: activeLabels.has(item.body), rank: item.score * boost };
     }).sort((a, b) => a.active - b.active || b.rank - a.rank).slice(0, limit);
     if (body && !rows.some(row => row.body === body)) rows.push({ kind: "new", body, label: body });
+    if (verb === "co") rows.forEach(row => { row.open = true; });
     return { command, error, rows };
   }
   function commandForRow(row, command) {
@@ -256,7 +265,9 @@ export default function (dependencies) {
     if (row.kind === "undo") return { op: "undo" };
     if (row.kind === "delete") return { op: "delete", id: row.id };
     if (row.kind === "edit") return { op: "edit", id: row.id, time, body: null };
-    return { op: time?.kind === "range" ? "log" : "start", body: row.body, time };
+    if (row.kind === "open") return { op: "open", id: row.id };
+    const created = { op: time?.kind === "range" ? "log" : "start", body: row.body, time };
+    return row.open ? { ...created, open: true } : created;
   }
 
   return { parseCommand, parseEditBuffer, editBuffer, applyCommand, recentActivities, commandSuggestions, commandForRow, commandEntryLabel };

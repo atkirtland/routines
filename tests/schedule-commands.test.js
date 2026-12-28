@@ -127,3 +127,23 @@ assert.doesNotMatch(result.text, /a-mail/);
 assert.deepEqual(result.ended, []);
 result = S.applyCommand(day, { op: "delete", id: "a-pom" }, { now: 600, categoryOf });
 assert.deepEqual(result.ended.map(entry => entry.id), ["a-pom"]);
+
+// Opening and create-then-open
+assert.deepEqual(S.parseCommand("o dish"), { op: "open", match: "dish" });
+assert.throws(() => S.parseCommand("o dish @-5"), /doesn't take a time/);
+assert.deepEqual(S.parseCommand("co w email @-3"), { op: "start", body: "w email", time: { kind: "relative", minutes: 3 }, open: true });
+assert.deepEqual(S.parseCommand("co x reddit @1405-1420").open, true);
+assert.equal(S.parseCommand("c o reading").body, "o reading", "c followed by a space still creates");
+result = run(day, "o email", 600);
+assert.equal(result.text, day);
+assert.equal(result.item.entry.id, "a-mail");
+assert.throws(() => run(day, "o", 600), /3 blocks match/);
+suggestions = S.commandSuggestions("o dish", { blocks: S.actualIntervals(day) });
+assert.deepEqual(suggestions.rows.map(row => [row.kind, row.id]), [["open", "a-dish"]]);
+assert.deepEqual(S.commandForRow(suggestions.rows[0], suggestions.command), { op: "open", id: "a-dish" });
+suggestions = S.commandSuggestions("co", { recent });
+assert.equal(suggestions.error, null);
+assert(suggestions.rows.length && suggestions.rows.every(row => row.open));
+suggestions = S.commandSuggestions("co w rep @-2", { recent });
+assert.deepEqual(S.commandForRow(suggestions.rows[0], suggestions.command), { op: "start", body: "w report", time: { kind: "relative", minutes: 2 }, open: true });
+assert.equal(S.commandForRow(S.commandSuggestions("c w rep", { recent }).rows[0], null).open, undefined);
