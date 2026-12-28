@@ -384,7 +384,19 @@ try {
     const footer = app.isMobile ? null : modal.createDiv({ cls: "sb-muted sb-command-hint" });
     // editing: the block opened by e, whose text is in the input until Enter saves or Esc goes back.
     let recent = [], suggestions = { rows: [] }, selected = 0, busy = false, editing = null;
-    const close = () => { commandDialog = null; window.removeEventListener("keydown", onNavKey, true); modal.close(); modal.remove(); };
+    // Phones: dock the dialog just above the on-screen keyboard. Obsidian's Android app reports it as --keyboard-height (see styles.css);
+    // elsewhere the keyboard shrinks the visual viewport, measured here.
+    const viewport = app.isMobile ? globalThis.visualViewport : null;
+    const fitViewport = () => {
+      modal.style.setProperty("--sb-kb", `${Math.max(0, window.innerHeight - viewport.height - viewport.offsetTop)}px`);
+      modal.style.setProperty("--sb-vh", `${viewport.height}px`);
+    };
+    viewport?.addEventListener("resize", fitViewport); viewport?.addEventListener("scroll", fitViewport);
+    const close = () => {
+      commandDialog = null; window.removeEventListener("keydown", onNavKey, true);
+      viewport?.removeEventListener("resize", fitViewport); viewport?.removeEventListener("scroll", fitViewport);
+      modal.close(); modal.remove();
+    };
     const plan = literal => {
       const context = viewState.commandContext;
       if (!context) return { error: "The Daily Note is not loaded. Refresh and retry." };
@@ -493,7 +505,14 @@ try {
       else if (event.key === "Tab") {
         const row = rows[selected];
         if (row?.kind === "edit") openEdit(row);
-        else if (row?.body) {
+        else if (row?.kind === "end") {
+          // Fill in the block's name, keeping any @time, and stay on that block even if other labels also match.
+          const time = input.value.match(/(?:^|\s)(@\S*)$/)?.[1];
+          input.value = time ? `. ${row.label} ${time}` : `. ${row.label} `;
+          update();
+          selected = Math.max(0, suggestions.rows.findIndex(other => other.kind === "end" && other.id === row.id));
+          update();
+        } else if (row?.body) {
           const time = input.value.match(/(?:^|\s)(@\S*)$/)?.[1];
           const verb = row.open ? "co" : "c";
           input.value = time ? `${verb} ${row.body} ${time}` : `${verb} ${row.body} `;
@@ -506,6 +525,7 @@ try {
     modal.addEventListener("cancel", event => { event.preventDefault(); editing ? leaveEdit() : close(); });
     modal.addEventListener("mousedown", event => { if (event.target === modal) close(); });
     commandDialog = { input };
+    if (viewport) fitViewport();
     document.body.appendChild(modal); modal.showModal(); input.focus();
     update();
     try { recent = await loadRecentActivities(); } catch (error) { console.error(error); }

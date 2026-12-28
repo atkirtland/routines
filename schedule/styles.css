@@ -99,6 +99,10 @@ dialog.sb-command{width:min(36em,92vw);margin:12vh auto auto;padding:.6em;border
 .sb-command-fab{order:99;position:sticky;bottom:calc(1em + env(safe-area-inset-bottom,0px));justify-self:end;z-index:6;width:3.2em;height:3.2em;border-radius:50%;font-size:1.3em;background:var(--interactive-accent)!important;color:var(--text-on-accent);box-shadow:var(--shadow-l)}
 .sb-command-chips{margin-top:.45em;gap:.35em}
 .sb-command-chips button{padding:6px 10px}
-.is-mobile dialog.sb-command{width:calc(100vw - 1em);margin:calc(env(safe-area-inset-top,0px) + .5em) auto auto}
-.is-mobile .sb-command-list{max-height:35vh}
+.is-mobile dialog.sb-command[open]{display:flex;flex-direction:column;position:fixed;inset:auto 0 max(var(--sb-kb,0px),var(--keyboard-height,0px)) 0;width:calc(100vw - 1em);max-width:none;max-height:calc(min(var(--sb-vh,100dvh),100vh - var(--keyboard-height,0px)) - var(--safe-area-inset-top,env(safe-area-inset-top,0px)) - 1em);margin:0 auto .5em}
+.is-mobile .sb-command-list{order:1;flex:0 1 auto;min-height:0;max-height:none}
+.is-mobile .sb-command-preview{order:2}
+.is-mobile .sb-command-hint{order:3}
+.is-mobile .sb-command input{order:4;flex:none}
+.is-mobile .sb-command-chips{order:5;flex:none}
 .is-mobile .sb-command-row{padding:.6em .5em}
