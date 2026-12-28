@@ -191,6 +191,36 @@ try {
     window[UNDO_KEY] = undo;
     await render();
   };
+  const undoAvailable = () => {
+    const undo = window[UNDO_KEY];
+    return !!undo && undo.path === viewState.dailyPath && Date.now() <= undo.expires;
+  };
+  // Reverts the last write from this runner (buttons or quick commands).
+  const undoLast = async () => {
+    const undo = window[UNDO_KEY];
+    if (!undoAvailable()) throw new Error("Nothing to undo");
+    const current = await app.vault.read(viewState.file), result = SB.replaceIfUnchanged(current, undo);
+    if (!result.ok) throw new Error("Undo skipped: the generated line was edited");
+    if (undo.extra) {
+      const extraFile = app.vault.getAbstractFileByPath(undo.extra.path), extraCurrent = extraFile && await app.vault.read(extraFile);
+      if (extraCurrent !== undo.extra.after) throw new Error("Undo skipped: the completed task was edited");
+      try {
+        await app.vault.modify(extraFile, undo.extra.before); await app.vault.modify(viewState.file, result.text);
+      } catch (error) {
+        try { await app.vault.modify(extraFile, undo.extra.after); } catch (_) {}
+        throw new Error(`Undo failed and task rollback was attempted: ${error.message}`);
+      }
+    } else if (app.vault.process) {
+      await app.vault.process(viewState.file, latest => {
+        const checked = SB.replaceIfUnchanged(latest, undo);
+        if (!checked.ok) throw new Error("Undo skipped: the generated line was edited");
+        return checked.text;
+      });
+    } else {
+      await app.vault.modify(viewState.file, result.text);
+    }
+    window[UNDO_KEY] = null; viewState.selectedRecord = null; await render();
+  };
   const textPicker = (title, initial = "", type = "text") => new Promise(resolve => {
     let settled = false; const modal = document.createElement("dialog"); modal.createEl("h3", { text: title });
     const input = modal.createEl("input", { type, value: initial }); input.style.width = "100%";
@@ -318,8 +348,12 @@ try {
     const ended = result.ended.map(entry => SB.commandEntryLabel(entry)).join(", ");
     if (command.op === "log") return `Log ${command.body} ${clockLabel(SB.clockMinute(result.start))}–${clockLabel(SB.clockMinute(result.end))}`;
     if (command.op === "start") return `Start ${command.body} at ${at}${ended ? ` · ends ${ended}` : ""}`;
+    if (command.op === "delete") return `Delete ${SB.commandEntryLabel(result.item.entry)} ${rangeLabel(result.item.start, result.item.end)}`;
+    if (command.op === "edit") return `Save ${result.body ?? SB.commandEntryLabel(result.item.entry)} ${rangeLabel(result.start, result.end)}${ended ? " · ends it" : ""}`;
     return `End ${ended} at ${at}`;
   };
+  const rangeLabel = (start, end) => `${clockLabel(SB.clockMinute(start))}–${end == null ? "now" : clockLabel(SB.clockMinute(SB.overnightEnd(start, end)))}`;
+  const COMMAND_HELP = "c create · e edit · d delete · . end · .. end all · u undo";
   let commandDialog = null;
   async function openCommandLine() {
     if (commandDialog) return commandDialog.input.focus();
@@ -327,7 +361,7 @@ try {
     const modal = document.createElement("dialog");
     modal.className = "sb-command";
     const heading = modal.createDiv({ cls: "sb-muted sb-command-hint" });
-    const input = modal.createEl("input", { type: "text", attr: { placeholder: "w email @-3 · . to end · x reddit @1405-1420 to log", "aria-label": "Quick command", spellcheck: "false", autocapitalize: "off", autocomplete: "off", enterkeyhint: "go" } });
+    const input = modal.createEl("input", { type: "text", attr: { placeholder: "c w email @-3 · . end · e edit · d delete · u undo", "aria-label": "Quick command", spellcheck: "false", autocapitalize: "off", autocomplete: "off", enterkeyhint: "go" } });
     if (app.isMobile) {
       // Phone keyboards bury "." and "@"; chips insert them without dismissing the keyboard.
       const chips = modal.createDiv({ cls: "sb-row sb-command-chips" });
@@ -336,26 +370,49 @@ try {
         element.addEventListener("pointerdown", event => { event.preventDefault(); input.value = apply(input.value); input.focus(); selected = 0; update(); });
       };
       const withTime = (value, time) => `${value.replace(/(?:^|\s)@\S*$/, "").trim()} ${time}`.trimStart();
-      chip(". End", value => value.trim().startsWith(".") ? value : ". ");
+      const verb = (text, prefix) => chip(text, value => editing ? value : value.startsWith(prefix) ? value : prefix);
+      verb("c New", "c "); verb(". End", ". "); verb("e Edit", "e "); verb("d Del", "d "); verb("u Undo", "u");
       for (const minutes of [2, 5, 10, 15, 30]) chip(`@-${minutes}`, value => withTime(value, `@-${minutes}`));
       chip("Now", value => value.replace(/(?:^|\s)@\S*$/, "").trim());
       chips.createEl("button", { text: "Cancel" }).addEventListener("click", () => close());
     }
     const preview = modal.createDiv({ cls: "sb-command-preview" });
     const list = modal.createEl("ul", { cls: "sb-command-list", attr: { role: "listbox" } });
-    if (!app.isMobile) modal.createDiv({ cls: "sb-muted sb-command-hint", text: "Enter run · ↑↓ choose · Tab complete · Shift+Enter run as typed · Esc close" });
-    let recent = [], suggestions = { rows: [] }, selected = 0, busy = false;
+    const footer = app.isMobile ? null : modal.createDiv({ cls: "sb-muted sb-command-hint" });
+    // editing: the block opened by e, whose text is in the input until Enter saves or Esc goes back.
+    let recent = [], suggestions = { rows: [] }, selected = 0, busy = false, editing = null;
     const close = () => { commandDialog = null; modal.close(); modal.remove(); };
     const plan = literal => {
       const context = viewState.commandContext;
       if (!context) return { error: "The Daily Note is not loaded. Refresh and retry." };
-      if (suggestions.error) return { error: suggestions.error };
-      const row = literal ? null : suggestions.rows[selected];
-      const command = row ? SB.commandForRow(row, suggestions.command) : suggestions.command;
+      let command;
+      if (editing) {
+        try { command = SB.parseEditBuffer(input.value, editing.id); } catch (error) { return { error: error.message }; }
+      } else {
+        if (suggestions.error) return { error: suggestions.error };
+        const row = literal ? null : suggestions.rows[selected];
+        command = row ? SB.commandForRow(row, suggestions.command) : suggestions.command;
+      }
       if (!command) return {};
+      if (command.op === "undo") return context.canUndo() ? { command, description: "Undo the last change" } : { command, error: "Nothing to undo" };
+      // e with a block but no new time opens it for editing.
+      if (command.op === "edit" && command.body == null && !command.time) {
+        const row = literal ? null : suggestions.rows[selected];
+        return row ? { command, open: row, description: `Edit ${row.label}` } : { command, error: "Choose a block to edit" };
+      }
       try { return { command, description: describeCommand(command, context.preview(command)) }; }
       catch (error) { return { command, error: error.message }; }
     };
+    const openEdit = row => {
+      const item = viewState.commandContext.blocks().find(block => block.entry.id === row.id);
+      if (!item) return;
+      editing = { id: row.id, label: row.label, back: input.value };
+      input.value = SB.editBuffer(item);
+      const bodyEnd = input.value.lastIndexOf(" @");
+      input.setSelectionRange(bodyEnd, bodyEnd);
+      update();
+    };
+    const leaveEdit = () => { input.value = editing.back; editing = null; selected = 0; update(); };
     const update = () => {
       try { renderSuggestions(); }
       catch (error) {
@@ -368,36 +425,44 @@ try {
     };
     const renderSuggestions = () => {
       const context = viewState.commandContext;
-      heading.textContent = context && context.date !== moment().format("YYYY-MM-DD") ? `Commands apply to ${context.date}` : "";
+      const otherDay = context && context.date !== moment().format("YYYY-MM-DD") ? `Commands apply to ${context.date}` : "";
+      heading.textContent = editing ? `Editing ${editing.label}${otherDay ? ` · ${context.date}` : ""}` : otherDay;
       heading.hidden = !heading.textContent;
-      suggestions = SB.commandSuggestions(input.value, { recent, active: context?.active() ?? [] });
+      if (footer) footer.textContent = editing ? "Enter save · type a new @start or @start-end · Esc back"
+        : "Enter run · ↑↓ choose · Tab complete · Shift+Enter run as typed · Esc close";
+      suggestions = editing ? { rows: [] } : SB.commandSuggestions(input.value, {
+        recent, active: context?.active() ?? [], blocks: context?.blocks() ?? [], undo: context?.canUndo() ? "Undo the last change" : null,
+      });
       selected = Math.min(selected, Math.max(0, suggestions.rows.length - 1));
       list.empty();
       suggestions.rows.forEach((row, index) => {
         const item = list.createEl("li", { cls: "sb-command-row", attr: { role: "option", "aria-selected": String(index === selected) } });
-        item.createSpan({ cls: "sb-command-kind", text: { start: "Start", new: "New", end: "End", endAll: "End" }[row.kind] });
+        item.createSpan({ cls: "sb-command-kind", text: { start: "Start", new: "New", end: "End", endAll: "End", edit: "Edit", delete: "Delete", undo: "Undo" }[row.kind] });
         item.createSpan({ text: row.label });
         if (row.kind === "end") item.createSpan({ cls: "sb-muted", text: `since ${clockLabel(row.start)}` });
+        if (row.kind === "edit" || row.kind === "delete") item.createSpan({ cls: "sb-muted", text: rangeLabel(row.start, row.end) });
         if (row.active) item.createSpan({ cls: "sb-muted", text: "active" });
         // pointerdown keeps the input focused (and a phone keyboard open) while tapping a row.
         item.addEventListener("pointerdown", event => { event.preventDefault(); selected = index; submit(false); });
         if (index === selected) item.scrollIntoView?.({ block: "nearest" });
       });
       const planned = plan(false);
-      preview.textContent = planned.error || planned.description || "";
+      preview.textContent = planned.error || planned.description || (input.value.trim() ? "" : COMMAND_HELP);
       preview.classList.toggle("sb-error", !!planned.error);
     };
     async function submit(literal) {
       if (busy) return;
       const planned = plan(literal);
       if (!planned.command || planned.error) {
-        preview.textContent = planned.error || "Type an activity, or . to end one";
+        preview.textContent = planned.error || COMMAND_HELP;
         preview.classList.add("sb-error");
         return;
       }
+      if (planned.open) return openEdit(planned.open);
       busy = true;
       try {
-        await viewState.commandContext.run(planned.command);
+        if (planned.command.op === "undo") await undoLast();
+        else await viewState.commandContext.run(planned.command);
         close();
         new Notice(planned.description);
       } catch (error) {
@@ -413,16 +478,17 @@ try {
       else if (event.key === "ArrowUp" || event.ctrlKey && event.key === "p") move(-1);
       else if (event.key === "Tab") {
         const row = rows[selected];
-        if (row?.body) {
+        if (row?.kind === "edit") openEdit(row);
+        else if (row?.body) {
           const time = input.value.match(/(?:^|\s)(@\S*)$/)?.[1];
-          input.value = time ? `${row.body} ${time}` : `${row.body} `;
+          input.value = time ? `c ${row.body} ${time}` : `c ${row.body} `;
           selected = 0; update();
         }
       } else if (event.key === "Enter") submit(event.shiftKey);
       else return;
       event.preventDefault(); event.stopPropagation();
     });
-    modal.addEventListener("cancel", event => { event.preventDefault(); close(); });
+    modal.addEventListener("cancel", event => { event.preventDefault(); editing ? leaveEdit() : close(); });
     modal.addEventListener("mousedown", event => { if (event.target === modal) close(); });
     commandDialog = { input };
     document.body.appendChild(modal); modal.showModal(); input.focus();
@@ -471,31 +537,8 @@ try {
     refresh.setAttribute("aria-label", "Refresh"); refresh.title = "Refresh";
     const undo = window[UNDO_KEY];
     const undoLabel = undo?.timeEdit && undo.path === viewState.dailyPath ? "Undo time change" : "Undo";
-    const undoButton = utilities.appendChild(button("↶", async () => {
-      if (!undo || window[UNDO_KEY] !== undo || undo.path !== viewState.dailyPath || Date.now() > undo.expires) return;
-      const current = await app.vault.read(viewState.file), result = SB.replaceIfUnchanged(current, undo);
-      if (!result.ok) return new Notice("Undo skipped: the generated line was edited");
-      if (undo.extra) {
-        const extraFile = app.vault.getAbstractFileByPath(undo.extra.path), extraCurrent = extraFile && await app.vault.read(extraFile);
-        if (extraCurrent !== undo.extra.after) return new Notice("Undo skipped: the completed task was edited");
-        try {
-          await app.vault.modify(extraFile, undo.extra.before); await app.vault.modify(viewState.file, result.text);
-        } catch (error) {
-          try { await app.vault.modify(extraFile, undo.extra.after); } catch (_) {}
-          return new Notice(`Undo failed and task rollback was attempted: ${error.message}`);
-        }
-      } else if (app.vault.process) {
-        try {
-          await app.vault.process(viewState.file, latest => {
-            const checked = SB.replaceIfUnchanged(latest, undo);
-            if (!checked.ok) throw new Error("Undo skipped: the generated line was edited");
-            return checked.text;
-          });
-        } catch (error) { return new Notice(error.message); }
-      } else {
-        await app.vault.modify(viewState.file, result.text);
-      }
-      window[UNDO_KEY] = null; viewState.selectedRecord = null; await render();
+    const undoButton = utilities.appendChild(button("↶", () => {
+      if (window[UNDO_KEY] === undo) return undoLast().catch(error => { new Notice(error.message); });
     }, !undo || undo.path !== viewState.dailyPath || Date.now() > undo.expires));
     undoButton.setAttribute("aria-label", undoLabel); undoButton.title = undoLabel;
     const commandButton = utilities.appendChild(button("›", () => openCommandLine()));
@@ -714,7 +757,7 @@ try {
     const today = moment().format("YYYY-MM-DD");
     const commandDateOk = viewState.selectedDate === today || addAnalysisDays(viewState.selectedDate, 1) === today;
     const planCommand = (current, command) => {
-      if (command?.op !== "log" && !commandDateOk) throw new Error("Select today's Daily Note to start or end blocks");
+      if (!["log", "edit", "delete"].includes(command?.op) && !commandDateOk) throw new Error("Select today's Daily Note to start or end blocks");
       const result = SB.applyCommand(current, command, { now: minuteOnDate(viewState.selectedDate), categoryOf, nextDay });
       const blocked = result.ended.find(running);
       if (blocked) throw new Error(`Pause the routine timer for "${SB.commandEntryLabel(blocked)}" first`);
@@ -723,8 +766,11 @@ try {
     viewState.commandContext = {
       date: viewState.selectedDate,
       active: () => SB.activeOccurrences(text, nextDay),
+      blocks: () => SB.actualIntervals(text, nextDay),
+      canUndo: undoAvailable,
       preview: command => planCommand(text, command),
-      run: command => applyEdit(current => planCommand(current, command).text),
+      // Quick command writes stay undoable (like time edits) until the next change.
+      run: command => applyEdit(current => planCommand(current, command).text, true),
     };
     const deleteBlocked = (entry, actual) => active.some(e => (actual ? e.id === entry.id : plannedFor(e)?.id === entry.id) && running(e));
     const deleteBlock = (entry, actual) => {

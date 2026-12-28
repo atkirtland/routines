@@ -1,18 +1,23 @@
 /* Schedule Runner quick commands.
  *
- *   w email            start now (switches away from conflicting blocks)
- *   w email @-3        start 3 minutes ago
- *   w email @1405      start at 14:05 UTC
- *   x reddit @1405-1420  log a completed interval
- *   .                  end the only active block
- *   . dish             end the active block matching "dish"
- *   .. @-2             end every active block 2 minutes ago
+ *   c w email            create: start now (switches away from conflicting blocks)
+ *   c w email @-3        start 3 minutes ago
+ *   c w email @1405      start at 14:05 UTC
+ *   c x reddit @1405-1420  log a completed interval
+ *   .                    end the only active block
+ *   . dish               end the active block matching "dish"
+ *   .. @-2               end every active block 2 minutes ago
+ *   e dish               edit a block (the UI opens it for editing)
+ *   e dish @-3           move the matching block's start
+ *   d dish               delete a block
+ *   u                    undo the last quick command (handled by the UI)
  */
 export default function (dependencies) {
   "use strict";
   const {
     DAY_MINUTES, clockMinute, timeMinutes, overnightEnd, activeOccurrences, beginOccurrence,
     finishOccurrence, recordOccurrence, categoryConflict, blockBodyParts, parseSection,
+    actualIntervals, actualState, editActualRanges, editActualBody, deleteBlock,
   } = dependencies;
 
   const CLOCK = "(\\d{1,3}):?([0-5]\\d)";
@@ -27,16 +32,39 @@ export default function (dependencies) {
     if ((m = value.match(RELATIVE_RE)) && (m[1] || m[2])) return { kind: "relative", minutes: +(m[1] || 0) * 60 + +(m[2] || 0) };
     return null;
   }
-  function parseCommand(input) {
+  function splitTime(input) {
     let rest = String(input ?? "").trim(), time = null;
-    if (!rest) return null;
     const suffix = rest.match(SUFFIX_RE);
     if (suffix) {
       time = parseTimeSpec(suffix[1]);
       if (!time) throw new Error(`Unrecognized time "@${suffix[1]}". Use @-5, @1405 or @1405-1420`);
       rest = rest.slice(0, suffix.index).trim();
     }
-    if (rest.startsWith(".")) {
+    return { rest, time };
+  }
+  function checkBody(body) {
+    if (!body) throw new Error("Type an activity before the time");
+    if (/\^|\[\[|\]\]/.test(body)) throw new Error("Commands can't contain [[links]] or ^");
+    return body.replace(/\s+/g, " ");
+  }
+  const VERBS = "c create · e edit · d delete · . end · .. end all · u undo";
+  const verbOf = text => text.startsWith(".") ? "." : (text.match(/^([a-z])(?:\s|$)/)?.[1] ?? null);
+  function parseCommand(input) {
+    if (!String(input ?? "").trim()) return null;
+    const { rest: full, time } = splitTime(input);
+    const verb = verbOf(full);
+    let rest = verb === "." ? full : full.slice(1).trim();
+    if (verb === "u") {
+      if (rest || time) throw new Error("Use u alone to undo");
+      return { op: "undo" };
+    }
+    if (verb === "e" || verb === "d") {
+      if (verb === "d" && time) throw new Error("Delete doesn't take a time");
+      if (time?.kind === "range") throw new Error("Open the block with e, then type its new range");
+      return verb === "e" ? { op: "edit", match: rest, time, body: null } : { op: "delete", match: rest };
+    }
+    if (verb !== "." && verb !== "c") throw new Error(`Start with a command: ${VERBS}`);
+    if (verb === ".") {
       if (time?.kind === "range") throw new Error("Use a single time when ending blocks");
       if (rest.startsWith("..")) {
         if (rest.slice(2).trim()) throw new Error("Use .. alone to end every active block");
@@ -44,9 +72,17 @@ export default function (dependencies) {
       }
       return { op: "end", match: rest.slice(1).trim(), time };
     }
-    if (!rest) throw new Error("Type an activity before the time");
-    if (/\^|\[\[|\]\]/.test(rest)) throw new Error("Commands can't contain [[links]] or ^");
-    return { op: time?.kind === "range" ? "log" : "start", body: rest.replace(/\s+/g, " "), time };
+    return { op: time?.kind === "range" ? "log" : "start", body: checkBody(rest), time };
+  }
+  // The text of an opened block in the edit view: "tags comment @start[-end]".
+  function editBuffer(item) {
+    const { tags, comment } = blockBodyParts(item.entry.body);
+    const range = clockMinute(item.start) + (item.end == null ? "" : "-" + clockMinute(overnightEnd(item.start, item.end)));
+    return `${[tags, comment].filter(Boolean).join(" ")} @${range}`;
+  }
+  function parseEditBuffer(input, id) {
+    const { rest, time } = splitTime(input);
+    return { op: "edit", id, body: checkBody(rest), time };
   }
 
   // A clock time means the latest matching time not after now, so 00:30
@@ -74,7 +110,20 @@ export default function (dependencies) {
 
   function applyCommand(text, command, { now, categoryOf = entry => entry.category, nextDay } = {}) {
     if (!Number.isInteger(now)) throw new Error("No current time for this note");
-    if (!command) throw new Error("Type an activity, or . to end one");
+    if (!command) throw new Error(VERBS);
+    if (command.op === "undo") throw new Error("Undo is handled by the Schedule Runner");
+    if (command.op === "edit" || command.op === "delete") {
+      const blocks = actualIntervals(text, nextDay);
+      const matches = command.id ? blocks.filter(item => item.entry.id === command.id)
+        : blocks.filter(item => matchesQuery(commandEntryLabel(item.entry), command.match));
+      if (!matches.length) throw new Error(command.id ? "This block no longer exists" : `No block matches "${command.match}"`);
+      if (matches.length > 1) throw new Error(`${matches.length} blocks match; choose one`);
+      const item = matches[0];
+      if (command.op === "delete") {
+        return { text: deleteBlock(text, item.entry.id, true), ended: item.end == null ? [item.entry] : [], item };
+      }
+      return editCommand(text, command, item, { now, categoryOf, nextDay });
+    }
     if (command.op === "log") {
       const start = latestClock(command.time.start, now), end = overnightEnd(start, command.time.end);
       if (end <= start) throw new Error("Choose an end later than the start");
@@ -110,6 +159,40 @@ export default function (dependencies) {
     return { text: endAt(text, targets), ended: targets, at };
   }
 
+  function editCommand(text, { time, body }, item, { now, categoryOf, nextDay }) {
+    const id = item.entry.id;
+    const itemEnd = item.end == null ? null : overnightEnd(item.start, item.end);
+    let current = text, ended = [], start = item.start, end = itemEnd;
+    if (time) {
+      if (time.kind === "range") {
+        start = latestClock(time.start, now);
+        end = overnightEnd(start, time.end);
+        if (end < start) throw new Error("Choose an end at or after the start");
+        checkTime(end, now);
+      } else start = commandMinute(time, now);
+      checkTime(start, now);
+      if (end != null && end < start) throw new Error(`Choose a start at or before ${label(end)}`);
+      if (item.end == null && end != null) {
+        // A range on an active block ends it.
+        if (start !== item.start) current = editActualRanges(current, [{ id, start, end: null }], categoryOf, nextDay);
+        current = finishOccurrence(current, id, clockMinute(end), nextDay);
+        ended = [item.entry];
+      } else if (start !== item.start || end !== itemEnd) {
+        current = editActualRanges(current, [{ id, start, end }], categoryOf, nextDay);
+      }
+    }
+    if (body != null) {
+      const { tags, comment } = blockBodyParts(item.entry.body);
+      if (body !== [tags, comment].filter(Boolean).join(" ")) {
+        const fresh = actualState(current).section.entries.find(entry => entry.id === id);
+        if (!fresh) throw new Error("This block no longer exists");
+        const [newTags, ...words] = body.split(" ");
+        current = editActualBody(current, fresh.line, { tags: newTags, comment: words.join(" ") }, categoryOf, nextDay);
+      }
+    }
+    return { text: current, ended, item, start, end, body };
+  }
+
   // Recent Actual activities ranked by frequency, decaying by half every three days.
   function recentActivities(notes, today) {
     const todayMs = Date.parse(`${today}T00:00:00Z`), items = new Map();
@@ -131,10 +214,22 @@ export default function (dependencies) {
     return [...items.values()].sort((a, b) => b.score - a.score || b.last - a.last);
   }
 
-  function commandSuggestions(input, { recent = [], active = [], limit = 8 } = {}) {
+  function commandSuggestions(input, { recent = [], active = [], blocks = [], undo = null, limit = 8 } = {}) {
     let command = null, error = null;
     try { command = parseCommand(input); } catch (caught) { error = caught.message; }
     const raw = String(input ?? "").trim(), withoutTime = raw.replace(SUFFIX_RE, "").trim();
+    const verb = verbOf(withoutTime);
+    if (!raw) return { command, error, rows: [] };
+    if (raw === "c") error = null; // Nothing typed yet; offer recent activities.
+    if (verb === "u") return { command, error, rows: undo ? [{ kind: "undo", label: undo }] : [] };
+    if (verb === "e" || verb === "d") {
+      const query = withoutTime.slice(1).trim();
+      const rows = blocks.filter(item => matchesQuery(commandEntryLabel(item.entry), query))
+        .sort((a, b) => (a.end != null) - (b.end != null) || b.start - a.start).slice(0, limit)
+        .map(item => ({ kind: verb === "e" ? "edit" : "delete", id: item.entry.id, label: commandEntryLabel(item.entry), start: item.start, end: item.end }));
+      return { command, error, rows };
+    }
+    if (verb !== "." && verb !== "c") return { command, error, rows: [] };
     if (raw.startsWith("..")) {
       return { command, error, rows: active.length ? [{ kind: "endAll", label: `All ${active.length} active block${active.length === 1 ? "" : "s"}` }] : [] };
     }
@@ -144,7 +239,7 @@ export default function (dependencies) {
         .map(entry => ({ kind: "end", id: entry.id, label: commandEntryLabel(entry), start: entry.start }));
       return { command, error, rows };
     }
-    const body = withoutTime.replace(/\s+/g, " "), query = body.toLowerCase(), firstWord = query.split(" ")[0];
+    const body = withoutTime.slice(1).trim().replace(/\s+/g, " "), query = body.toLowerCase(), firstWord = query.split(" ")[0];
     const activeLabels = new Set(active.map(commandEntryLabel));
     const rows = recent.filter(item => matchesQuery(item.body, body)).map(item => {
       const lower = item.body.toLowerCase();
@@ -158,8 +253,11 @@ export default function (dependencies) {
     const time = command?.time ?? null;
     if (row.kind === "end") return { op: "end", id: row.id, time };
     if (row.kind === "endAll") return { op: "endAll", time };
+    if (row.kind === "undo") return { op: "undo" };
+    if (row.kind === "delete") return { op: "delete", id: row.id };
+    if (row.kind === "edit") return { op: "edit", id: row.id, time, body: null };
     return { op: time?.kind === "range" ? "log" : "start", body: row.body, time };
   }
 
-  return { parseCommand, applyCommand, recentActivities, commandSuggestions, commandForRow, commandEntryLabel };
+  return { parseCommand, parseEditBuffer, editBuffer, applyCommand, recentActivities, commandSuggestions, commandForRow, commandEntryLabel };
 }
