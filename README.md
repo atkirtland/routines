@@ -75,6 +75,24 @@ Use **Time → Calendar** for the timeline and **Block details** for the active 
 - Drag a completed Actual block to move it or drag either edge to resize it. An active block has a draggable start edge and stays open until you choose **End** or **Switch**.
 - Active occurrences have an open range such as `0910-`. Each stays open until explicitly ended or switched, even after its tasks finish or the scheduled end passes. Final sleep blocks can also end at the next Daily Note's first activity. Select a recorded start or end time on an active card or in **Time → Log** to edit it.
 
+### Quick commands
+
+Press **Ctrl+K** (**Cmd+K** on macOS) while the Schedule Runner tab is focused, or select **›** beside Undo, to open the command line. Set `commandHotkey` in `schedule-runner.md` to use another key, for example `"Mod+Shift+Space"`.
+
+On mobile, tap the round **›** button that stays at the bottom-right of the view. Chips under the input insert `. End`, common `@-N` times, or **Now** without closing the keyboard, and tapping a suggestion runs it.
+
+| Command | Action |
+| --- | --- |
+| `w email` | Start now. Active blocks that conflict in an exclusive group end at the same instant. |
+| `w email @-3` | Start 3 minutes ago (`@-1h30` also works). |
+| `w email @1405` | Start at 14:05 UTC. After midnight on the previous day's note, `@0030` means 24:30. |
+| `x reddit @1405-1420` | Log a completed interval without touching active blocks. |
+| `.` | List active blocks; Enter ends the highlighted one. Type `. dish` to filter. |
+| `. @-2` | End the highlighted block 2 minutes ago. |
+| `.. @-2` | End every active block 2 minutes ago. |
+
+Suggestions list your recent Actual activities from the last three weeks, ranked by frequency with recent use weighted more heavily. The line above them previews exactly what Enter will do. Enter runs the highlighted suggestion, Tab copies it into the input, and Shift+Enter runs the text exactly as typed. Commands that would end or switch a block whose routine timer is running are refused. Undo reverses a command like any other edit.
+
 Use `HHMM- z` in both Plan and Actual for sleep at the end of a day.
 
 ```md

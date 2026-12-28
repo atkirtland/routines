@@ -20,6 +20,7 @@ const MODULE_PATHS = [
   "schedule/analysis.js",
   "schedule/block-editing.js",
   "schedule/blocks.js",
+  "schedule/commands.js",
   "schedule/embedded-routine.js",
   "schedule/modes.js",
   "schedule/registry.js",
@@ -294,6 +295,142 @@ try {
     pathForDate, stamp, updateRoutineControls, renderTimeMap,
   });
 
+  // Quick command line: a hotkey opens a single input with autocomplete.
+  const isMac = /Mac|iPhone|iPad/.test(globalThis.navigator?.platform ?? "");
+  const commandHotkeySpec = String(config.commandHotkey ?? "Mod+K");
+  const commandHotkeyLabel = commandHotkeySpec.replace(/\bMod\b/i, isMac ? "Cmd" : "Ctrl");
+  const commandHotkey = (() => {
+    const parts = commandHotkeySpec.split("+").map(part => part.trim().toLowerCase()), key = parts.pop();
+    const has = name => parts.includes(name);
+    const want = { ctrl: has("ctrl") || !isMac && has("mod"), meta: has("meta") || has("cmd") || isMac && has("mod"), shift: has("shift"), alt: has("alt") };
+    return event => event.key?.toLowerCase() === key && event.ctrlKey === want.ctrl && event.metaKey === want.meta && event.shiftKey === want.shift && event.altKey === want.alt;
+  })();
+  const loadRecentActivities = async () => {
+    const today = moment().format("YYYY-MM-DD");
+    const notes = await Promise.all(Array.from({ length: 21 }, async (_, index) => {
+      const date = addAnalysisDays(today, -index), target = app.vault.getAbstractFileByPath(pathForDate(date));
+      return { date, text: target ? await (app.vault.cachedRead ?? app.vault.read).call(app.vault, target) : null };
+    }));
+    return SB.recentActivities(notes, today);
+  };
+  const describeCommand = (command, result) => {
+    const at = result.at == null ? "" : clockLabel(SB.clockMinute(result.at));
+    const ended = result.ended.map(entry => SB.commandEntryLabel(entry)).join(", ");
+    if (command.op === "log") return `Log ${command.body} ${clockLabel(SB.clockMinute(result.start))}–${clockLabel(SB.clockMinute(result.end))}`;
+    if (command.op === "start") return `Start ${command.body} at ${at}${ended ? ` · ends ${ended}` : ""}`;
+    return `End ${ended} at ${at}`;
+  };
+  let commandDialog = null;
+  async function openCommandLine() {
+    if (commandDialog) return commandDialog.input.focus();
+    if (!viewState.commandContext) return new Notice("Open a Daily Note with a schedule to use quick commands");
+    const modal = document.createElement("dialog");
+    modal.className = "sb-command";
+    const heading = modal.createDiv({ cls: "sb-muted sb-command-hint" });
+    const input = modal.createEl("input", { type: "text", attr: { placeholder: "w email @-3 · . to end · x reddit @1405-1420 to log", "aria-label": "Quick command", spellcheck: "false", autocapitalize: "off", autocomplete: "off", enterkeyhint: "go" } });
+    if (app.isMobile) {
+      // Phone keyboards bury "." and "@"; chips insert them without dismissing the keyboard.
+      const chips = modal.createDiv({ cls: "sb-row sb-command-chips" });
+      const chip = (text, apply) => {
+        const element = chips.createEl("button", { text });
+        element.addEventListener("pointerdown", event => { event.preventDefault(); input.value = apply(input.value); input.focus(); selected = 0; update(); });
+      };
+      const withTime = (value, time) => `${value.replace(/(?:^|\s)@\S*$/, "").trim()} ${time}`.trimStart();
+      chip(". End", value => value.trim().startsWith(".") ? value : ". ");
+      for (const minutes of [2, 5, 10, 15, 30]) chip(`@-${minutes}`, value => withTime(value, `@-${minutes}`));
+      chip("Now", value => value.replace(/(?:^|\s)@\S*$/, "").trim());
+      chips.createEl("button", { text: "Cancel" }).addEventListener("click", () => close());
+    }
+    const preview = modal.createDiv({ cls: "sb-command-preview" });
+    const list = modal.createEl("ul", { cls: "sb-command-list", attr: { role: "listbox" } });
+    if (!app.isMobile) modal.createDiv({ cls: "sb-muted sb-command-hint", text: "Enter run · ↑↓ choose · Tab complete · Shift+Enter run as typed · Esc close" });
+    let recent = [], suggestions = { rows: [] }, selected = 0, busy = false;
+    const close = () => { commandDialog = null; modal.close(); modal.remove(); };
+    const plan = literal => {
+      const context = viewState.commandContext;
+      if (!context) return { error: "The Daily Note is not loaded. Refresh and retry." };
+      if (suggestions.error) return { error: suggestions.error };
+      const row = literal ? null : suggestions.rows[selected];
+      const command = row ? SB.commandForRow(row, suggestions.command) : suggestions.command;
+      if (!command) return {};
+      try { return { command, description: describeCommand(command, context.preview(command)) }; }
+      catch (error) { return { command, error: error.message }; }
+    };
+    const update = () => {
+      try { renderSuggestions(); }
+      catch (error) {
+        console.error(error);
+        list.empty();
+        preview.textContent = typeof SB.commandSuggestions === "function" ? `Quick command error: ${error.message}`
+          : "Reload Obsidian to load quick commands (Obsidian caches modules until it restarts).";
+        preview.classList.add("sb-error");
+      }
+    };
+    const renderSuggestions = () => {
+      const context = viewState.commandContext;
+      heading.textContent = context && context.date !== moment().format("YYYY-MM-DD") ? `Commands apply to ${context.date}` : "";
+      heading.hidden = !heading.textContent;
+      suggestions = SB.commandSuggestions(input.value, { recent, active: context?.active() ?? [] });
+      selected = Math.min(selected, Math.max(0, suggestions.rows.length - 1));
+      list.empty();
+      suggestions.rows.forEach((row, index) => {
+        const item = list.createEl("li", { cls: "sb-command-row", attr: { role: "option", "aria-selected": String(index === selected) } });
+        item.createSpan({ cls: "sb-command-kind", text: { start: "Start", new: "New", end: "End", endAll: "End" }[row.kind] });
+        item.createSpan({ text: row.label });
+        if (row.kind === "end") item.createSpan({ cls: "sb-muted", text: `since ${clockLabel(row.start)}` });
+        if (row.active) item.createSpan({ cls: "sb-muted", text: "active" });
+        // pointerdown keeps the input focused (and a phone keyboard open) while tapping a row.
+        item.addEventListener("pointerdown", event => { event.preventDefault(); selected = index; submit(false); });
+        if (index === selected) item.scrollIntoView?.({ block: "nearest" });
+      });
+      const planned = plan(false);
+      preview.textContent = planned.error || planned.description || "";
+      preview.classList.toggle("sb-error", !!planned.error);
+    };
+    async function submit(literal) {
+      if (busy) return;
+      const planned = plan(literal);
+      if (!planned.command || planned.error) {
+        preview.textContent = planned.error || "Type an activity, or . to end one";
+        preview.classList.add("sb-error");
+        return;
+      }
+      busy = true;
+      try {
+        await viewState.commandContext.run(planned.command);
+        close();
+        new Notice(planned.description);
+      } catch (error) {
+        preview.textContent = error.message;
+        preview.classList.add("sb-error");
+      } finally { busy = false; }
+    }
+    input.addEventListener("input", () => { selected = 0; update(); });
+    input.addEventListener("keydown", event => {
+      const rows = suggestions.rows;
+      const move = step => { if (rows.length) { selected = (selected + step + rows.length) % rows.length; update(); } };
+      if (event.key === "ArrowDown" || event.ctrlKey && event.key === "n") move(1);
+      else if (event.key === "ArrowUp" || event.ctrlKey && event.key === "p") move(-1);
+      else if (event.key === "Tab") {
+        const row = rows[selected];
+        if (row?.body) {
+          const time = input.value.match(/(?:^|\s)(@\S*)$/)?.[1];
+          input.value = time ? `${row.body} ${time}` : `${row.body} `;
+          selected = 0; update();
+        }
+      } else if (event.key === "Enter") submit(event.shiftKey);
+      else return;
+      event.preventDefault(); event.stopPropagation();
+    });
+    modal.addEventListener("cancel", event => { event.preventDefault(); close(); });
+    modal.addEventListener("mousedown", event => { if (event.target === modal) close(); });
+    commandDialog = { input };
+    document.body.appendChild(modal); modal.showModal(); input.focus();
+    update();
+    try { recent = await loadRecentActivities(); } catch (error) { console.error(error); }
+    if (commandDialog?.input === input) update();
+  }
+
   async function render() {
     viewState.analysisRevision++;
     selectDailyNote();
@@ -301,6 +438,7 @@ try {
     viewState.disposeTimeline = viewState.restoreNowAfterAttach = null;
     viewState.paintCalendarFilter = viewState.paintDateSelector = viewState.paintTimeMap = () => {};
     viewState.refreshAnalysis = null;
+    viewState.commandContext = null;
     taskViews.clear();
     updateRoutineControls.length = 0;
     watch(viewState.dailyPath);
@@ -360,6 +498,13 @@ try {
       window[UNDO_KEY] = null; viewState.selectedRecord = null; await render();
     }, !undo || undo.path !== viewState.dailyPath || Date.now() > undo.expires));
     undoButton.setAttribute("aria-label", undoLabel); undoButton.title = undoLabel;
+    const commandButton = utilities.appendChild(button("›", () => openCommandLine()));
+    commandButton.setAttribute("aria-label", `Quick command (${commandHotkeyLabel})`); commandButton.title = `Quick command (${commandHotkeyLabel})`;
+    if (app.isMobile) {
+      const fab = root.appendChild(button("›", () => openCommandLine()));
+      fab.className = "sb-command-fab";
+      fab.setAttribute("aria-label", "Quick command");
+    }
     utilities.appendChild(more);
     tabs.setAttribute("role", "tablist");
     tabs.setAttribute("aria-label", "Schedule view");
@@ -504,16 +649,15 @@ try {
       .some(([sessionKey, session]) => (sessionKey === key || sessionKey.startsWith(`${key}::`)) && RRE.runningSession(session));
     const running = e => runningForRoutineKey(routineKeyFor(e));
     const renderedPath = viewState.dailyPath;
-    const mutate = (fn, timeEdit = false) => enqueueEmbedded(async () => {
-      try {
-        if (viewState.dailyPath !== renderedPath || viewState.file?.path !== renderedPath) throw new Error("The selected daily note changed");
-        const current = await app.vault.read(viewState.file);
-        if (current !== text || stamp(nextPath) !== nextStamp)
-          throw new Error("The Daily Note changed. Refresh and retry.");
-        const after = fn(current);
-        if (after !== current) { viewState.selectedRecord = null; await write(current, after, timeEdit); }
-      } catch (error) { new Notice(error.message); }
+    const applyEdit = (fn, timeEdit = false) => enqueueEmbedded(async () => {
+      if (viewState.dailyPath !== renderedPath || viewState.file?.path !== renderedPath) throw new Error("The selected daily note changed");
+      const current = await app.vault.read(viewState.file);
+      if (current !== text || stamp(nextPath) !== nextStamp)
+        throw new Error("The Daily Note changed. Refresh and retry.");
+      const after = fn(current);
+      if (after !== current) { viewState.selectedRecord = null; await write(current, after, timeEdit); }
     });
+    const mutate = (fn, timeEdit = false) => applyEdit(fn, timeEdit).catch(error => { new Notice(error.message); });
     const save = (changes, addition) => mutate(current => SB.editPlan(current, changes, addition, isSleep), !addition);
     const saveActualRanges = changes => mutate(current => SB.editActualRanges(current, changes, categoryOf, nextDay), true);
     const editBlockTime = async (item, actual, edge) => {
@@ -567,6 +711,21 @@ try {
       });
     };
     const recordActual = addition => mutate(current => SB.recordOccurrence(current, addition, categoryOf, nextDay));
+    const today = moment().format("YYYY-MM-DD");
+    const commandDateOk = viewState.selectedDate === today || addAnalysisDays(viewState.selectedDate, 1) === today;
+    const planCommand = (current, command) => {
+      if (command?.op !== "log" && !commandDateOk) throw new Error("Select today's Daily Note to start or end blocks");
+      const result = SB.applyCommand(current, command, { now: minuteOnDate(viewState.selectedDate), categoryOf, nextDay });
+      const blocked = result.ended.find(running);
+      if (blocked) throw new Error(`Pause the routine timer for "${SB.commandEntryLabel(blocked)}" first`);
+      return result;
+    };
+    viewState.commandContext = {
+      date: viewState.selectedDate,
+      active: () => SB.activeOccurrences(text, nextDay),
+      preview: command => planCommand(text, command),
+      run: command => applyEdit(current => planCommand(current, command).text),
+    };
     const deleteBlocked = (entry, actual) => active.some(e => (actual ? e.id === entry.id : plannedFor(e)?.id === entry.id) && running(e));
     const deleteBlock = (entry, actual) => {
       if (!window.confirm(`Delete this ${actual ? "Actual" : "Plan"} block?\n\n${entry.body}`)) return;
@@ -766,6 +925,17 @@ try {
   }
   await writeEmbeddedState(embeddedStateSnapshot());
   await render();
+  // Only the focused Schedule Runner tab answers the hotkey. A remount replaces the listener.
+  window.__scheduleRunnerCommandKey?.();
+  const onCommandKey = event => {
+    if (!commandHotkey(event) || !root.isConnected || root.offsetParent === null) return;
+    const leaf = root.closest?.(".workspace-leaf");
+    if (leaf && !leaf.classList.contains("mod-active")) return;
+    event.preventDefault(); event.stopPropagation();
+    openCommandLine();
+  };
+  window.addEventListener?.("keydown", onCommandKey, true);
+  window.__scheduleRunnerCommandKey = () => window.removeEventListener?.("keydown", onCommandKey, true);
   container.scheduleRunnerMount = {
     root, configKey,
     current: async () => {

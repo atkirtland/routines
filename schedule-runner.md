@@ -9,6 +9,7 @@ created: 2026-09-27
 const config = {
   cacheDir: "cache/routines", // Vault-relative; may be elsewhere in the vault.
   analysisIncludeOpenBlocks: false, // Include elapsed time for open blocks in the mode summary.
+  commandHotkey: "Mod+K", // Opens quick commands while this tab is focused.
   registry: {
     version: 1,
     projects: {
