@@ -820,13 +820,7 @@ try {
     const activate = (target, source = null, occurrence = target.id ? { planId: target.id } : target, since = null) => {
       const category = categoryOf(target);
       const conflicts = active.filter(e => e.id !== source?.id && SB.categoryConflict(category, categoryOf(e)));
-      if (conflicts.length) {
-        if (source || conflicts.length > 1) { new Notice("End the conflicting active categories before starting this block."); return; }
-        const prior = conflicts[0];
-        const conflict = SB.categoryConflict(categoryOf(prior), category);
-        if (!window.confirm(`End ${conflict.first} and start ${conflict.second}${since == null ? "" : " at " + clockLabel(SB.clockMinute(since))}?`)) return;
-        source = prior;
-      }
+      if (conflicts.length) { new Notice(SB.conflictMessage(category, conflicts, categoryOf)); return; }
       return mutate(current => {
         if (source && running(source)) throw new Error("Pause this block's routine timer first");
         if (since != null && (viewState.selectedDate !== moment().format("YYYY-MM-DD") || since > minuteOnDate(viewState.selectedDate)))

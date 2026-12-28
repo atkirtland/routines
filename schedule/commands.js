@@ -1,6 +1,6 @@
 /* Schedule Runner quick commands.
  *
- *   c w email            create: start now (switches away from conflicting blocks)
+ *   c w email            create: start now (refused while a conflicting block is active)
  *   c w email @-3        start 3 minutes ago
  *   c w email @1405      start at 14:05 UTC
  *   c x reddit @1405-1420  log a completed interval
@@ -151,12 +151,9 @@ export default function (dependencies) {
       const target = { body: command.body };
       const category = categoryOf(target);
       const conflicts = active.filter(entry => categoryConflict(category, categoryOf(entry)));
-      // End all but one conflict here; beginOccurrence switches from the last.
-      const source = conflicts.at(-1);
-      if (source && timeMinutes(source.start) > at) throw new Error(`"${commandEntryLabel(source)}" started after ${label(at)}`);
-      const base = endAt(text, conflicts.slice(0, -1));
-      const result = beginOccurrence(base, target, source?.id ?? null, clockMinute(at), categoryOf, nextDay, at !== now);
-      return { text: result, ended: conflicts, at };
+      if (conflicts.length) throw new Error(conflictMessage(category, conflicts, categoryOf));
+      const result = beginOccurrence(text, target, null, clockMinute(at), categoryOf, nextDay, at !== now);
+      return { text: result, ended: [], at };
     }
     let targets;
     if (command.op === "endAll") targets = [...active].reverse();
@@ -165,6 +162,13 @@ export default function (dependencies) {
     if (!targets.length) throw new Error(command.match ? `No active block matches "${command.match}"` : "Nothing is active");
     if (command.op === "end" && targets.length > 1) throw new Error(`${targets.length} active blocks match; choose one`);
     return { text: endAt(text, targets), ended: targets, at };
+  }
+
+  // Starting never ends other blocks: end or switch from the conflicting one first.
+  function conflictMessage(category, conflicts, categoryOf) {
+    const names = conflicts.map(entry => `"${commandEntryLabel(entry)}"`).join(", ");
+    const group = categoryConflict(category, categoryOf(conflicts[0])).group;
+    return conflicts.length > 1 ? `${names} are active in ${group}; end them first` : `${names} is active in ${group}; end it or switch from it first`;
   }
 
   function editCommand(text, { time, body }, item, { now, categoryOf, nextDay }) {
@@ -270,5 +274,5 @@ export default function (dependencies) {
     return row.open ? { ...created, open: true } : created;
   }
 
-  return { parseCommand, parseEditBuffer, editBuffer, applyCommand, recentActivities, commandSuggestions, commandForRow, commandEntryLabel };
+  return { parseCommand, parseEditBuffer, editBuffer, applyCommand, recentActivities, commandSuggestions, commandForRow, commandEntryLabel, conflictMessage };
 }

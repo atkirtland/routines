@@ -29,22 +29,20 @@ assert.throws(() => S.parseCommand(". @1405-1420"), /single time/);
 assert.throws(() => S.parseCommand(".. dish"), /alone/);
 assert.throws(() => S.parseCommand("c w [[Tasks#^x]]"), /links/);
 
-// Starting switches away from conflicting blocks but keeps compatible ones.
+// Starting is refused while a conflicting block is active, but compatible ones are fine.
 const base = "## Plan\n\n## Actual\n- 0900- p dishes ^a-dish\n- 0905- t timer ^a-pom\n";
-let result = run(base, "c w email", 600);
-assert.equal(ids(actual(result.text)), "## Actual\n- 0900-1000 p dishes\n- 0905- t timer\n- 1000- w email\n");
-assert.deepEqual(result.ended.map(entry => entry.id), ["a-dish"]);
-result = run(base, "c w email @-3", 600);
-assert.match(actual(result.text), /0900-0957 p dishes[\s\S]*- 0957- w email/);
-result = run(base, "c w email @0930", 600);
-assert.match(actual(result.text), /0900-0930 p dishes[\s\S]*- 0930- w email/);
-assert.throws(() => run(base, "c w email @-61", 600), /started after 08:59/);
-assert.throws(() => run(base, "c w email @1100", 600), /in the future/);
+assert.throws(() => run(base, "c w email", 600), /"p dishes" is active in intentional; end it or switch from it first/);
+assert.throws(() => run(base, "c w email @-3", 600), /end it or switch/);
+let result = run(base, "c p email", 600);
+assert.equal(ids(actual(result.text)), "## Actual\n- 0900- p dishes\n- 0905- t timer\n- 1000- p email\n");
+assert.deepEqual(result.ended, []);
+result = run(base, "c t stretch @0930", 600);
+assert.match(actual(result.text), /- 0900- p dishes[\s\S]*- 0930- t stretch/);
+assert.throws(() => run(base, "c t email @1100", 600), /in the future/);
 
-// Several conflicting blocks all end at the switch time.
+// Several conflicting blocks are all named.
 const two = "## Actual\n- 0900- p dishes ^a-dish\n- 0910- x reddit ^a-red\n";
-result = run(two, "c w email", 600);
-assert.equal(ids(result.text), "## Actual\n- 0900-1000 p dishes\n- 0910-1000 x reddit\n- 1000- w email\n");
+assert.throws(() => run(two, "c w email", 600), /"p dishes", "x reddit" are active in intentional; end them first/);
 
 // Ending
 assert.throws(() => run(base, ".", 600), /2 active blocks match/);

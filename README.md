@@ -83,7 +83,7 @@ On mobile, tap the round **›** button that stays at the bottom-right of the vi
 
 | Command | Action |
 | --- | --- |
-| `c w email` | Create: start now. Active blocks that conflict in an exclusive group end at the same instant. |
+| `c w email` | Create: start now. Refused while a block from a different member of an exclusive group is active; end it or use **Switch** first. |
 | `c w email @-3` | Start 3 minutes ago (`@-1h30` also works). |
 | `c w email @1405` | Start at 14:05 UTC. After midnight on the previous day's note, `@0030` means 24:30. |
 | `c x reddit @1405-1420` | Log a completed interval without touching active blocks. |
