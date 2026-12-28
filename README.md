@@ -77,7 +77,7 @@ Use **Time → Calendar** for the timeline and **Block details** for the active 
 
 ### Quick commands
 
-Press **Ctrl+K** (**Cmd+K** on macOS) while the Schedule Runner tab is focused, or select **›** beside Undo, to open the command line. Set `commandHotkey` in `schedule-runner.md` to use another key, for example `"Mod+Shift+Space"`.
+Press **Ctrl+K** (**Cmd+K** on macOS) while the Schedule Runner tab is focused, or select **›** beside Undo, to open the command line. Set `commandHotkey` in `schedule-runner.md` to use another key, for example `"Mod+Shift+Space"`. In the command line, ↑/↓, Ctrl+J/K or Ctrl+N/P move through suggestions.
 
 On mobile, tap the round **›** button that stays at the bottom-right of the view. Chips under the input insert the command letters, common `@-N` times, or **Now** without closing the keyboard, and tapping a suggestion runs it.
 

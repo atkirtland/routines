@@ -381,7 +381,7 @@ try {
     const footer = app.isMobile ? null : modal.createDiv({ cls: "sb-muted sb-command-hint" });
     // editing: the block opened by e, whose text is in the input until Enter saves or Esc goes back.
     let recent = [], suggestions = { rows: [] }, selected = 0, busy = false, editing = null;
-    const close = () => { commandDialog = null; modal.close(); modal.remove(); };
+    const close = () => { commandDialog = null; window.removeEventListener("keydown", onNavKey, true); modal.close(); modal.remove(); };
     const plan = literal => {
       const context = viewState.commandContext;
       if (!context) return { error: "The Daily Note is not loaded. Refresh and retry." };
@@ -429,7 +429,7 @@ try {
       heading.textContent = editing ? `Editing ${editing.label}${otherDay ? ` · ${context.date}` : ""}` : otherDay;
       heading.hidden = !heading.textContent;
       if (footer) footer.textContent = editing ? "Enter save · type a new @start or @start-end · Esc back"
-        : "Enter run · ↑↓ choose · Tab complete · Shift+Enter run as typed · Esc close";
+        : "Enter run · ↑↓ or Ctrl+J/K choose · Tab complete · Shift+Enter run as typed · Esc close";
       suggestions = editing ? { rows: [] } : SB.commandSuggestions(input.value, {
         recent, active: context?.active() ?? [], blocks: context?.blocks() ?? [], undo: context?.canUndo() ? "Undo the last change" : null,
       });
@@ -471,11 +471,20 @@ try {
       } finally { busy = false; }
     }
     input.addEventListener("input", () => { selected = 0; update(); });
+    const move = step => { const rows = suggestions.rows; if (rows.length) { selected = (selected + step + rows.length) % rows.length; update(); } };
+    // Ctrl+J/K/N/P are caught on window in the capture phase so Obsidian's own hotkeys (Ctrl+K inserts a link) can't swallow them first.
+    const NAV_KEYS = { j: 1, n: 1, k: -1, p: -1 };
+    function onNavKey(event) {
+      const step = NAV_KEYS[event.key?.toLowerCase()];
+      if (!step || !event.ctrlKey || event.metaKey || event.altKey || event.shiftKey || !modal.contains(event.target)) return;
+      event.preventDefault(); event.stopImmediatePropagation();
+      move(step);
+    }
+    window.addEventListener("keydown", onNavKey, true);
     input.addEventListener("keydown", event => {
       const rows = suggestions.rows;
-      const move = step => { if (rows.length) { selected = (selected + step + rows.length) % rows.length; update(); } };
-      if (event.key === "ArrowDown" || event.ctrlKey && event.key === "n") move(1);
-      else if (event.key === "ArrowUp" || event.ctrlKey && event.key === "p") move(-1);
+      if (event.key === "ArrowDown") move(1);
+      else if (event.key === "ArrowUp") move(-1);
       else if (event.key === "Tab") {
         const row = rows[selected];
         if (row?.kind === "edit") openEdit(row);
@@ -974,7 +983,7 @@ try {
   // Only the focused Schedule Runner tab answers the hotkey. A remount replaces the listener.
   window.__scheduleRunnerCommandKey?.();
   const onCommandKey = event => {
-    if (!commandHotkey(event) || !root.isConnected || root.offsetParent === null) return;
+    if (commandDialog || !commandHotkey(event) || !root.isConnected || root.offsetParent === null) return;
     const leaf = root.closest?.(".workspace-leaf");
     if (leaf && !leaf.classList.contains("mod-active")) return;
     event.preventDefault(); event.stopPropagation();
