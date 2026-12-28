@@ -10,6 +10,7 @@
 .sb-lane{position:relative;border-left:1px solid var(--background-modifier-border)}
 .sb-create-strip,.sb-lane[data-region=true]{touch-action:none}
 .sb-day .sb-note{position:absolute;display:block;box-sizing:border-box;min-height:0;padding:0 4px;overflow:hidden;text-align:left;line-height:1.1;background:color-mix(in srgb,var(--sb-mode-color) 15%,var(--background-secondary));border:1px solid color-mix(in srgb,var(--sb-mode-color) 70%,var(--background-secondary));border-radius:3px;user-select:none}
+.sb-note .internal-link{cursor:pointer}
 .sb-day .sb-note[hidden]{display:none}
 .sb-note[data-mismatch=true]{border-inline-start:4px solid var(--color-orange)}
 .sb-note[aria-pressed=true],.sb-range-preview{outline:2px solid var(--interactive-accent);z-index:2}

@@ -51,7 +51,7 @@ async function setup(running = false, note = initial, extraFiles = [], sessions 
   if (sessions) files.set('Runner/cache/schedule-runner-state.yaml', JSON.stringify({ 'schedule-runner-state-version': 2, sessions }));
   const root = new Element('root'), body = new Element('body'), notices = [], routineOptions = [], reads = [], confirmations = [], opened = [];
   const versions = new Map();
-  const app = { workspace: { getLeaf: kind => ({ openFile: async (file, options) => opened.push({ kind, path: file.path, options }) }) }, metadataCache: { getFileCache: () => ({}), getFirstLinkpathDest: path => files.has(path) ? { path } : null }, internalPlugins: { plugins: {} }, vault: {
+  const app = { workspace: { getLeaf: kind => ({ openFile: async (file, options) => opened.push({ kind, path: file.path, options }) }), openLinkText: (linktext, sourcePath, newLeaf) => opened.push({ linktext, sourcePath, newLeaf }), trigger() {} }, metadataCache: { getFileCache: () => ({}), getFirstLinkpathDest: path => files.has(path) ? { path } : null }, internalPlugins: { plugins: {} }, vault: {
     getMarkdownFiles: () => [...files.keys()].filter(path => path.endsWith('.md')).map(path => ({ path })),
     getAbstractFileByPath: path => files.has(path) ? { path, stat: { mtime: versions.get(path) ?? 0 } } : null,
     read: async file => { reads.push(file.path); return files.get(file.path); }, modify: async (file, text) => { files.set(file.path, text); versions.set(file.path, (versions.get(file.path) ?? 0) + 1); },
@@ -1228,5 +1228,19 @@ async function setup(running = false, note = initial, extraFiles = [], sessions 
   const nestedSession = nested.routineOptions.at(-1).state;
   assert.deepEqual(nestedSession.sessions[nestedSession.focusKey], liveState.sessions.Current);
   assert.deepEqual(nested.notices, []);
+
+  const linkNote = '## Plan\n- 0900 Work [[Tasks.md#^work|^work]] ^p-work\n- 1000 Break [[#^here]] ^p-break\n\n## Actual\n';
+  const linkView = await setup(false, linkNote);
+  const linkedBox = find(linkView.root, e => e['data-id'] === 'p-work');
+  const caption = find(linkedBox, e => e.cls === 'sb-note-text');
+  assert.deepEqual(caption.children.slice(0, 2).map(e => [e.tag, e.text]), [['span', 'Work '], ['a', '^work']], 'Calendar captions render task links as links');
+  const taskLink = find(linkedBox, e => e.tag === 'a');
+  assert.equal(taskLink.cls, 'internal-link');
+  assert.equal(taskLink['data-href'], 'Tasks.md#^work');
+  let stopped = false;
+  taskLink.onclick({ preventDefault() {}, stopPropagation() { stopped = true; } });
+  assert(stopped, 'Clicking a link does not select the block');
+  assert.deepEqual(linkView.opened.at(-1), { linktext: 'Tasks.md#^work', sourcePath: notePath, newLeaf: false });
+  assert.equal(find(find(linkView.root, e => e['data-id'] === 'p-break'), e => e.tag === 'a').text, '^here', 'Same-note links show their block id');
   console.log('schedule-runner switch UI: all tests passed');
 })().catch(error => { console.error(error); process.exitCode = 1; });

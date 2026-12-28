@@ -287,7 +287,7 @@ try {
   viewState.timelinePosition = null;
   viewState.requestedTimelineEnd = 0;
   const renderTimeline = await createTimeline({
-    SB, viewState, moment, Notice, minuteOnDate, openMinute, clockLabel, button, utcPicker,
+    SB, app, viewState, moment, Notice, minuteOnDate, openMinute, clockLabel, button, utcPicker,
     updateRoutineControls, modes, categoryLabel, addTaskPicker, textPicker, isSleep,
   });
 

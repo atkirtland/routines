@@ -1,6 +1,6 @@
 /* Schedule Runner timeline component. */
 export default function ({
-  SB, viewState, moment, Notice, minuteOnDate, openMinute, clockLabel, button, utcPicker,
+  SB, app, viewState, moment, Notice, minuteOnDate, openMinute, clockLabel, button, utcPicker,
   updateRoutineControls, modes, categoryLabel, addTaskPicker, textPicker, isSleep,
 }) {
   function renderTimeline({ panel, toolbar, text, nextDay, openPicker, save, recordActual, saveActualRanges, plannedFor, addBlockActions }) {
@@ -162,11 +162,35 @@ export default function ({
       }
       return notes.join(" · ");
     }
+    // Block captions render [[wikilinks]] as Obsidian internal links.
+    const captions = new WeakMap();
+    const WIKILINK_RE = /\[\[([^\]|]*)(?:\|([^\]]*))?\]\]/gu;
+    const linkText = (target, alias) => alias?.trim() || target.split("#").filter(Boolean).join(" > ") || target;
+    function renderCaption(box, body, suffix = "") {
+      const caption = captions.get(box);
+      const key = body + "\0" + suffix;
+      if (!caption || caption.key === key) return;
+      caption.key = key;
+      caption.el.empty();
+      let last = 0;
+      for (const match of String(body).matchAll(WIKILINK_RE)) {
+        if (match.index > last) caption.el.createSpan({ text: body.slice(last, match.index) });
+        const target = match[1].trim();
+        const link = caption.el.createEl("a", { cls: "internal-link", text: linkText(target, match[2]), attr: { href: target, "data-href": target } });
+        const sourcePath = viewState.dailyPath || viewState.file?.path || "";
+        link.onclick = event => {
+          event.preventDefault(); event.stopPropagation();
+          app.workspace.openLinkText(target, sourcePath, !!(event.ctrlKey || event.metaKey));
+        };
+        link.onmouseover = event => app.workspace.trigger("hover-link", { event, source: "preview", hoverParent: caption, targetEl: link, linktext: target, sourcePath });
+        last = match.index + match[0].length;
+      }
+      const rest = body.slice(last) + suffix;
+      if (rest) caption.el.createSpan({ text: rest });
+    }
     function markTiming(item, box) {
       const status = timingStatus(item);
-      const caption = item.entry.body + (status ? " · " + status : "");
-      if (box.firstChild?.nodeType === 3) box.firstChild.nodeValue = caption;
-      else box.textContent = caption;
+      renderCaption(box, item.entry.body, status ? " · " + status : "");
       setBlockLabel(box, label(item, false) + (status ? " · " + status : ""));
       box.setAttribute("data-mismatch", String(!!status));
     }
@@ -197,7 +221,8 @@ export default function ({
         columns[col] = Math.max(end, start + 1);
         const box = lane.createEl("button", { cls: "sb-note" });
         box.style.setProperty("--sb-mode-color", SB.modeColor(modes, SB.entryTags(item.entry), item.entry.category));
-        box.textContent = item.entry.body;
+        captions.set(box, { el: box.createSpan({ cls: "sb-note-text" }), key: null, hoverPopover: null });
+        renderCaption(box, item.entry.body);
         if (actual) setBlockLabel(box, label(item, true));
         box.setAttribute("data-id", item.entry.id);
         box.setAttribute("data-tags", SB.entryTags(item.entry));
@@ -393,7 +418,7 @@ export default function ({
       const actual = lane === actualLane;
       const resetPreview = () => { for (const p of items) previewBlock(p, p.start, endMinute(p), actual); };
       lane.onpointerdown = event => {
-        if (choosingSince || gesture || event.button !== 0) return;
+        if (choosingSince || gesture || event.button !== 0 || event.target.closest("a")) return;
         const box = event.target.closest("[data-id]");
         const id = box?.getAttribute("data-id");
         const item = items.find(p => p.entry.id === id);
