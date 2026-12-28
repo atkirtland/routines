@@ -61,6 +61,16 @@ const wrappedActual = "## Actual\n- 2300-0100 Late ^a-late\n";
 assert.match(S.editActualRanges(wrappedActual, [{id: "a-late", start: 1380, end: 1515}]), /2300-0115 Late/);
 const categorized = "## Actual\n- 0800-0900 w Work ^a-work\n- 0900-1000 p Call ^a-call\n";
 assert.throws(() => S.editActualRanges(categorized, [{id: "a-work", start: 480, end: 545}], entry => entry.body[0]), /overlap/);
+// Continuing an ended block clears its end, keeping the entry and anchor.
+const byLetter = entry => entry.body[0];
+assert.equal(S.resumeOccurrence("## Actual\n- 0800-0900 w Work ^a-work\n", "a-work", byLetter), "## Actual\n- 0800- w Work ^a-work\n");
+assert.deepEqual(S.activeOccurrences(S.resumeOccurrence("## Actual\n- 2300-0100 w Late ^a-late\n", "a-late", byLetter)).map(e => e.id), ["a-late"]);
+assert.throws(() => S.resumeOccurrence(categorized, "a-work", byLetter), /"p Call" comes later in intentional/);
+assert.throws(() => S.resumeOccurrence("## Actual\n- 0800-0900 w Work ^a-work\n- 0905- w Work ^a-work-c1\n", "a-work", byLetter), /already active/);
+assert.throws(() => S.resumeOccurrence("## Actual\n- 0800- w Work ^a-work\n", "a-work", byLetter), /already active/);
+const withTimer = entry => entry.body[0] === "t" ? { timer: "t" } : byLetter(entry);
+assert.match(S.resumeOccurrence("## Actual\n- 0800-0900 w Work ^a-work\n- 0905- t Timer ^a-pom\n", "a-work", withTimer), /- 0800- w Work/);
+assert.throws(() => S.resumeOccurrence(legacy, "a-first"), /inline end/);
 const midnight = S.editPlan("## Plan\r\n", [], {body:"Late",start:1410,end:1440});
 assert.equal(S.planIntervals(midnight)[0].end,1440);
 assert.match(midnight, /^## Plan\r\n\r\n- 2330-2400 Late/);

@@ -248,11 +248,12 @@ try {
     const withinNote = minute >= 0 && minute <= SB.MAX_CLOCK_MINUTE;
     return SB.clockMinute(withinNote ? minute : minuteOnDate(moment().format("YYYY-MM-DD")));
   };
-  const utcPicker = async (initial, allowEmpty = false) => {
-    const input = await textPicker("UTC time (e.g. 09:30 or 25:30 for the next day)" + (allowEmpty ? " · blank for an open end" : ""), initial ? clockLabel(initial) : "");
-    const value = input?.replace(":", "");
+  const utcPicker = async (initial, allowEmpty = false, allowContinue = false) => {
+    const input = await textPicker("UTC time (e.g. 09:30 or 25:30 for the next day)" + (allowEmpty ? " · blank for an open end" : "") + (allowContinue ? " · - to continue to now" : ""), initial ? clockLabel(initial) : "");
+    const value = input?.trim().replace(":", "");
     if (value == null) return null;
     if (allowEmpty && value === "") return "";
+    if (allowContinue && value === "-") return "-";
     if (!/^\d{2,3}[0-5]\d$/.test(value)) { new Notice("Use a valid UTC HH:MM time"); return null; }
     return value;
   };
@@ -717,13 +718,23 @@ try {
     const mutate = (fn, timeEdit = false) => applyEdit(fn, timeEdit).catch(error => { new Notice(error.message); });
     const save = (changes, addition) => mutate(current => SB.editPlan(current, changes, addition, isSleep), !addition);
     const saveActualRanges = changes => mutate(current => SB.editActualRanges(current, changes, categoryOf, nextDay), true);
+    // "-" as an end time reopens an ended Actual block, refused like starting while a conflicting block is active.
+    const resumeBlock = item => {
+      if (!commandDateOk) return new Notice("Select today's Daily Note to continue blocks");
+      const category = categoryOf(item.entry);
+      const conflicts = active.filter(e => SB.categoryConflict(category, categoryOf(e)));
+      if (conflicts.length) return new Notice(SB.conflictMessage(category, conflicts, categoryOf));
+      return mutate(current => SB.resumeOccurrence(current, item.entry.id, categoryOf, nextDay), true);
+    };
     const editBlockTime = async (item, actual, edge) => {
       let { start, end } = item;
       if (end != null) end = SB.overnightEnd(start, end);
       const openSleep = !actual && isSleep(item.entry);
       const initial = edge === "start" ? start : end ?? start;
-      const value = await utcPicker(SB.clockMinute(initial), edge === "end" && openSleep);
+      const canResume = actual && edge === "end" && end != null && !item.inferredEnd && item.entry.role === "context";
+      const value = await utcPicker(SB.clockMinute(initial), edge === "end" && openSleep, canResume);
       if (value == null) return;
+      if (value === "-") return resumeBlock(item);
       if (edge === "end") {
         const finish = value ? SB.overnightEnd(start, SB.timeMinutes(value)) : null;
         if (finish === end) return;

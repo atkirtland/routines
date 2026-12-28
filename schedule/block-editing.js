@@ -246,6 +246,34 @@ export default function (dependencies) {
     }
     return lines.join(lineEnding(text));
   }
+  // Reopen an ended occurrence by clearing its end, keeping the same entry and anchor.
+  function resumeOccurrence(text, id, categoryOf = entry => entry.category, nextDay) {
+    const intervals = actualIntervals(text, nextDay);
+    const item = intervals.find(interval => interval.entry.id === id);
+    if (!item) throw new Error("This occurrence no longer exists");
+    if (item.end == null) throw new Error("This block is already active");
+    if (item.inferredEnd) throw new Error("This block's end comes from the next day's first activity");
+    if (item.entry.role !== "context") throw new Error("Only blocks with an inline end time can continue");
+    const { entry } = item, root = occurrenceRoot(id);
+    const planSection = parseSection(text, "Plan"), plan = planForOccurrence(planSection, entry);
+    const active = activeOccurrences(text, nextDay);
+    if (active.some(e => occurrenceRoot(e.id) === root || plan && planForOccurrence(planSection, e)?.id === plan.id))
+      throw new Error("This block is already active in a later entry");
+    // Any later conflicting block would overlap the reopened, open-ended one.
+    const category = categoryOf(entry);
+    for (const other of intervals) {
+      if (other === item || other.start < item.start) continue;
+      const conflict = categoryConflict(category, categoryOf(other.entry));
+      if (conflict)
+        throw new Error(`"${other.entry.body || other.entry.id}" comes later in ${conflict.group}; continuing would overlap it`);
+    }
+    const lines = text.split(/\r?\n/);
+    lines[entry.line] = lines[entry.line].replace(new RegExp(`^(\\s*[-*+]\\s+${TIME})-${TIME}`), "$1-");
+    const result = lines.join(lineEnding(text));
+    const validation = validateActualIntervals(result, categoryOf, new Set([id]), nextDay);
+    if (!validation.ok) throw new Error(validation.errors[0]);
+    return result;
+  }
   function beginOccurrence(text, target, sourceId = null, now = new Date(), categoryOf = entry => entry.category, nextDay, validateHistory = false) {
     let plan = null;
     let origin = null;
@@ -360,7 +388,7 @@ export default function (dependencies) {
   }
 
   return {
-    clockSpans, editPlan, deleteBlock, beginOccurrence, recordOccurrence, finishOccurrence,
+    clockSpans, editPlan, deleteBlock, beginOccurrence, recordOccurrence, finishOccurrence, resumeOccurrence,
     validateActualIntervals, startBlock, switchBlock, switchDepth, endBlock, doneTaskActuals,
     editActualTime, editActualRanges, editActualBody, replaceIfUnchanged,
   };
