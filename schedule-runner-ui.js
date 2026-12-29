@@ -152,14 +152,13 @@ try {
   root.appendChild(style);
 
   const button = (label, fn, disabled = false) => { const b = document.createElement("button"); b.textContent = label; b.disabled = disabled; b.onclick = fn; return b; };
-  const addActiveActions = (row, hintHost, entry, { endOccurrence, switchFrom, running, dismiss }) => {
+  const addActiveActions = (row, entry, { endOccurrence, switchFrom, running, dismiss }) => {
     const switchButton = row.appendChild(button("Switch", () => { dismiss?.(); return switchFrom(entry); }));
     const endButton = row.appendChild(button("End", () => { dismiss?.(); return endOccurrence(entry); }));
-    const hint = hintHost.createDiv({ cls: "sb-muted", text: "Pause the routine timer before switching or ending this scheduled block." });
     const update = () => {
       const blocked = running(entry);
       switchButton.disabled = endButton.disabled = blocked;
-      hint.hidden = !blocked;
+      switchButton.title = endButton.title = blocked ? "Pause the routine timer before switching or ending this block." : "";
     };
     update();
     return update;
@@ -873,7 +872,7 @@ try {
     };
     const activeActions = { endOccurrence, switchFrom: openSelector, running };
     const actualTaskPickers = new Map();
-    const addBlockActions = (row, panel, item, actual, { dismiss, chooseTasks } = {}) => {
+    const addBlockActions = (row, item, actual, { dismiss, chooseTasks } = {}) => {
       const { entry } = item;
       const add = (label, action, disabled, close = true) => row.appendChild(button(label, () => {
         if (close) dismiss?.();
@@ -891,7 +890,7 @@ try {
       if (actual) {
         if (item.end == null) {
           add("Choose tasks", chooseTasks || (() => actualTaskPickers.get(entry.id)?.()));
-          updateActive = addActiveActions(row, panel, entry, { ...activeActions, dismiss });
+          updateActive = addActiveActions(row, entry, { ...activeActions, dismiss });
         } else add("Continue now", () => activate(entry, null, { actualId: entry.id }), !canContinue(entry));
       } else {
         add("Choose tasks", chooseTasks, false, false);
@@ -937,7 +936,7 @@ try {
         Object.keys(embeddedRuns.states).filter(key => key.startsWith(`${routineKey}::`)).forEach(key => attachedRoutineKeys.add(key));
         const routineRunning = runningForRoutineKey(routineKey);
         if (categoryLabel(e)) row.createSpan({ text: categoryLabel(e) });
-        updateRoutineControls.push(addBlockActions(actions, card, actualItems.find(item => item.entry.id === e.id), true));
+        updateRoutineControls.push(addBlockActions(actions, actualItems.find(item => item.entry.id === e.id), true));
         const progress = planned && SB.progressFor(planned, e, currentClock());
         if (progress) { const bar = card.createDiv({ cls: "sb-progress" }); const fill = bar.createEl("i"); fill.style.width = `${progress.percent}%`; if (progress.overrun) card.createDiv({ text: `Overrun ${progress.overrun}m`, cls: "sb-error" }); }
         const openTasks = await addTaskPicker(card, e, planned, routineKey, routineRunning, false, false);
@@ -965,7 +964,7 @@ try {
     renderRecordActions = (row, record) => {
       const item = SB.actualIntervals(text, nextDay).find(item => item.entry.line === record.line);
       if (record.date !== viewState.selectedDate || !item) return;
-      return addBlockActions(row, row, item, true);
+      return addBlockActions(row, item, true);
     };
     const source = active.find(e => e.id === switchSource);
     selector = details.createDiv({ cls: "sb-block-selector" });

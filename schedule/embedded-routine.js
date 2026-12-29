@@ -235,7 +235,7 @@ export default async function ({
       if (loaded) return;
       loaded = true;
       if (forPlan) current = (await taskEvidences(entry.body)).filter(item => item.isTask);
-      panel.createEl("h4", { text: "Choose tasks for this block" });
+      panel.createEl("h4", { text: "Tasks" });
       const selected = new Map();
       const keyFor = item => `${item.target.path}#${item.blockId || `line:${item.lineIndex}`}`;
       current.forEach(item => selected.set(keyFor(item), item));
@@ -247,11 +247,12 @@ export default async function ({
         for (const [key, item] of selected) {
           const line = chosen.createDiv({ cls: "sb-row" });
           line.createSpan({ text: `${item.displayText} · ${item.target.path}` });
-          line.appendChild(button("Remove", () => {
+          const remove = line.appendChild(button("Remove", () => {
             selected.delete(key); refreshTreeSelection(); redrawChosen();
           }, running && current.some(value => keyFor(value) === key)));
+          if (remove.disabled) remove.title = "Pause the routine before removing existing tasks.";
         }
-        if (!selected.size) chosen.createDiv({ cls: "sb-muted", text: "No tasks selected. You can use this block without a routine." });
+        if (!selected.size) chosen.createDiv({ cls: "sb-muted", text: "None" });
       };
       if (suggestions.length) {
         panel.createEl("h5", { text: "Suggested from the plan" });
@@ -262,13 +263,11 @@ export default async function ({
         }
       }
       panel.createEl("h5", { text: "Selected tasks" });
-      if (!forPlan) panel.createDiv({ cls: "sb-muted", text: "Add tasks while you work; your current task and timer continue. Pause the routine before removing existing tasks." });
       panel.appendChild(chosen); redrawChosen();
       panel.createEl("h5", { text: "1. Select a note" });
       const noteHost = panel.createDiv();
       const noteLabel = panel.createEl("h5", { text: "2. Select tasks" });
       const results = panel.createDiv({ cls: "sb-task-results" });
-      results.createDiv({ cls: "sb-muted", text: "Select a note to see its incomplete tasks." });
       let generation = 0;
       const selectNote = async target => {
         const request = ++generation;

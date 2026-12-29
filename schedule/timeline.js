@@ -308,9 +308,9 @@ export default function ({
       modal.showModal();
     }
     function addTimelineActions(row, panel, item, actual, dismiss) {
-      if (actual) return addBlockActions(row, panel, item, true, { dismiss });
+      if (actual) return addBlockActions(row, item, true, { dismiss });
       let tasks;
-      const update = addBlockActions(row, panel, item, false, { dismiss, chooseTasks: async () => (await tasks)() });
+      const update = addBlockActions(row, item, false, { dismiss, chooseTasks: async () => (await tasks)() });
       tasks = addTaskPicker(panel.createDiv(), item.entry, null, null, false, true, false);
       return update;
     }

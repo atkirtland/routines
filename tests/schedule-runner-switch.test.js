@@ -905,7 +905,7 @@ async function setup(running = false, note = initial, extraFiles = [], sessions 
   assert.equal(files.get(notePath), initial);
   const guarded = await setup(true);
   assert.equal(byLabel(guarded.root, 'Switch').disabled, true, 'Pause the routine timer before opening Switch');
-  assert(find(guarded.root, x => x.text === 'Pause the routine timer before switching or ending this scheduled block.'));
+  assert.match(byLabel(guarded.root, 'Switch').title, /Pause the routine timer/);
   rightClick(find(guarded.root, e => e['data-id'] === 'a-break-1'));
   const guardedMenu = guarded.body.children.at(-1);
   assert.equal(byLabel(guardedMenu, 'Switch').disabled, true);
