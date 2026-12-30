@@ -47,14 +47,40 @@ export default function (dependencies) {
     menu.addEventListener("focusout", () => setTimeout(() => { if (!menu.contains(document.activeElement)) menu.remove(); }, 0));
   }
 
+  // Renders task text with [[wikilinks]] and [markdown](links) as clickable
+  // links; everything else stays plain text.
+  const LINK_RE = /\[\[([^\]|]+?)(?:\|([^\]]+?))?\]\]|\[([^\]]+)\]\(([^)\s]+)\)/g;
+  function renderLinkedText(container, text, sourcePath = "") {
+    const value = String(text ?? "");
+    let last = 0;
+    for (const match of value.matchAll(LINK_RE)) {
+      if (match.index > last) container.appendText(value.slice(last, match.index));
+      const wiki = match[1] != null;
+      const target = wiki ? match[1].trim() : match[4];
+      const external = !wiki && /^[a-z][a-z0-9+.-]*:/i.test(target);
+      const label = wiki ? (match[2] ?? target.replace(/#\^?/, " › ")).trim() : match[3];
+      const link = container.createEl("a", { cls: external ? "external-link" : "internal-link", text: label,
+        attr: external ? { href: target, target: "_blank", rel: "noopener" } : { href: target, "data-href": target } });
+      link.addEventListener("click", event => {
+        event.stopPropagation();
+        if (external) return;
+        event.preventDefault();
+        globalThis.app?.workspace.openLinkText(wiki ? target : decodeURI(target), sourcePath, event.ctrlKey || event.metaKey);
+      });
+      last = match.index + match[0].length;
+    }
+    if (last < value.length) container.appendText(value.slice(last));
+    return container;
+  }
+
   function renderBreadcrumbs(container, path, currentLine, onFocus, buttonMode = true, onContext = null) {
     path.forEach((node, index) => {
       if (index) container.createSpan({ cls: "rr-crumb-sep", text: "→" });
       const current = node.line === currentLine;
       const actionable = buttonMode && node.checkable !== false;
       const crumb = actionable
-        ? container.createEl("button", { cls: "rr-embedded-crumb", text: node.display })
-        : container.createSpan({ cls: current ? "rr-crumb rr-crumb-current" : "rr-crumb", text: node.display });
+        ? renderLinkedText(container.createEl("button", { cls: "rr-embedded-crumb" }), node.display)
+        : renderLinkedText(container.createSpan({ cls: current ? "rr-crumb rr-crumb-current" : "rr-crumb" }), node.display);
       if (actionable) crumb.disabled = current;
       if (actionable && !current) crumb.addEventListener("click", () => onFocus?.(node.line, node));
       if (onContext && node.checkable !== false) {
@@ -257,7 +283,7 @@ export default function (dependencies) {
       });
       const text = row.createSpan({ cls: "rr-review-text" });
       text.style.paddingLeft = `${depth * 1.25}em`;
-      text.createSpan({ cls: "rr-review-label", text: node.display });
+      renderLinkedText(text.createSpan({ cls: "rr-review-label" }), node.display);
       if (node.children.length) {
         const disclosure = text.createEl("button", { cls: "rr-disclosure", text: state.collapsedIds.includes(node.id) && !state.taskQuery ? "▸" : "▾", attr: { "aria-label": state.collapsedIds.includes(node.id) ? "Expand branch" : "Collapse branch" } });
         disclosure.addEventListener("click", event => { event.stopPropagation(); state.collapsedIds = state.collapsedIds.includes(node.id) ? state.collapsedIds.filter(id => id !== node.id) : [...state.collapsedIds, node.id]; redraw(); });
@@ -399,7 +425,7 @@ export default function (dependencies) {
   }
 
   return {
-    durationPicker, showTaskEditMenu, renderBreadcrumbs, renderPurgeCacheButton, renderNotePicker,
+    durationPicker, showTaskEditMenu, renderBreadcrumbs, renderLinkedText, renderPurgeCacheButton, renderNotePicker,
     renderSelection, configuredTaskStatuses, showStatusMenu,
   };
 }

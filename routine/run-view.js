@@ -2,7 +2,7 @@
 export default function (dependencies) {
   "use strict";
   const {
-    requireCore, crossedPlannedDuration, notifyDurationEnd, primeDurationSound, renderBreadcrumbs,
+    requireCore, crossedPlannedDuration, notifyDurationEnd, primeDurationSound, renderBreadcrumbs, renderLinkedText,
     setRunnerMode, showStatusMenu, toggleRunnerPause, confirmRewind, createRunState, enabledLeaves,
     openSelectionTree, renderSelection, rewindTitle, runnerTotals, sessionElapsedTotal,
     sessionModel, subtreeElapsedTotal, taskKey,
@@ -33,7 +33,7 @@ export default function (dependencies) {
     const openComment = (anchor, node) => {
       closeComment();
       const menu = document.body.createDiv({ cls: "rr-status-menu" });
-      menu.createDiv({ cls: "rr-est", text: node.display });
+      renderLinkedText(menu.createDiv({ cls: "rr-est" }), node.display);
       const row = menu.createDiv({ cls: "rr-tools-row" });
       const input = row.createEl("input", { cls: "rr-input", attr: { type: "text", placeholder: "Task comment…", "aria-label": "Task comment" } });
       input.value = node.comment || "";
